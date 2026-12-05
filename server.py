@@ -21,8 +21,10 @@ OTT_PROVIDERS = {
     "prime": "119",
     "hotstar": "122",
     "sunnxt": "309",
+    "aha": "532",
     "zee5": "232",
     "sonyliv": "237",
+    "jiocinema": "220",
 }
 
 GENRES = [
@@ -205,6 +207,10 @@ def get_manifest():
             {"type": "movie", "id": "tamil-prime", "name": "Tamil on Prime Video (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-hotstar", "name": "Tamil on Hotstar (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-sunnxt", "name": "Tamil on Sun NXT (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-aha", "name": "Tamil on Aha (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-zee5", "name": "Tamil on Zee5 (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-sonyliv", "name": "Tamil on SonyLIV (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-jiocinema", "name": "Tamil on JioCinema (TMDB)", "extra": extra},
             {"type": "series", "id": "tamil-series", "name": "Tamil Series (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-movies", "name": "Hollywood Movies (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-latest", "name": "Latest Hollywood (TMDB)", "extra": extra},
@@ -213,6 +219,9 @@ def get_manifest():
             {"type": "movie", "id": "hollywood-netflix", "name": "Hollywood on Netflix (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-prime", "name": "Hollywood on Prime Video (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-hotstar", "name": "Hollywood on Hotstar (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-zee5", "name": "Hollywood on Zee5 (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-sonyliv", "name": "Hollywood on SonyLIV (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-jiocinema", "name": "Hollywood on JioCinema (TMDB)", "extra": extra},
             {"type": "series", "id": "hollywood-series", "name": "Hollywood Series (TMDB)", "extra": extra},
             {"type": "movie", "id": "animated-movies", "name": "Animated Movies (TMDB)", "extra": extra},
             {"type": "movie", "id": "animated-latest", "name": "Latest Animated (TMDB)", "extra": extra},
