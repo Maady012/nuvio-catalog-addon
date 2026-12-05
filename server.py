@@ -20,13 +20,16 @@ GENRE_ID_TO_NAME = {v: k for k, v in GENRE_NAME_TO_ID.items()}
 OTT_PROVIDERS = {
     "netflix": "8",
     "prime": "119",
-    "hotstar": "122",
+    "jiohotstar": "2336",
+    "hotstar": "2336",
+    "jiocinema": "2336",
     "sunnxt": "309",
     "aha": "532",
     "zee5": "232",
     "sonyliv": "237",
-    "jiocinema": "220",
+    "appletv": "350",
 }
+ALL_OTT_IDS = "8|119|2336|309|532|232|237|350"
 
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
@@ -156,6 +159,7 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
             elif catalog_id.endswith("-ott"):
                 from datetime import date
                 today = date.today().isoformat()
+                params["with_watch_providers"] = ALL_OTT_IDS
                 params["with_watch_monetization_types"] = "flatrate"
                 params["with_release_type"] = "4"
                 params["watch_region"] = "IN"
