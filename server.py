@@ -352,7 +352,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     where.append("original_lang = 'en' AND is_animated = 0")
                 elif catalog_id.startswith("animated"):
                     where.append("is_animated = 1")
-                if catalog_id.endswith("-ott") or provider:
+                if catalog_id.endswith("-ott"):
                     where.append("release_date != '' AND release_date <= date('now')")
                 order_by = "popularity DESC"
                 if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
