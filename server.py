@@ -408,6 +408,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         "overview": r["overview"] or "",
                         "genres": json.loads(r["genres"] or "[]"),
                         "actors": json.loads(r["actors"] or "[]"),
+                        "providers": json.loads(r["providers"] or "[]") if "providers" in r.keys() else [],
                     })
                 return self.send_json({"movies": movies})
 

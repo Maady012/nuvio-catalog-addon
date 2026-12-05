@@ -17,7 +17,8 @@
     select:focus, input:focus { border-color: #38bdf8; }
     input { flex: 1; min-width: 220px; }
     .grid { max-width: 1400px; margin: 24px auto; padding: 0 24px 48px; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 20px; }
-    .card { background: #141821; border: 1px solid #232a3b; border-radius: 12px; overflow: hidden; cursor: pointer; transition: transform 0.18s, border-color 0.18s; }
+    .card { background: #141821; border: 1px solid #232a3b; border-radius: 12px; overflow: hidden; cursor: pointer; transition: transform 0.18s, border-color 0.18s; position: relative; }
+    .ott-badge { position: absolute; top: 8px; right: 8px; background: rgba(2,132,199,0.92); color: #fff; font-size: 0.7rem; font-weight: 700; padding: 3px 7px; border-radius: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
     .card:hover { transform: translateY(-4px); border-color: #38bdf8; }
     .card img { width: 100%; aspect-ratio: 2/3; object-fit: cover; background: #1e2534; display: block; }
     .card-body { padding: 10px 12px; }
@@ -186,7 +187,9 @@
           const card = document.createElement("div");
           card.className = "card";
           card.onclick = () => openModal(m);
+          const ott = (m.providers && m.providers.length) ? `<span class="ott-badge">${m.providers[0]}</span>` : "";
           card.innerHTML = `
+            ${ott}
             <img src="${m.poster || ''}" alt="${m.title}" loading="lazy" />
             <div class="card-body">
               <div class="card-title" title="${m.title}">${m.title}</div>
