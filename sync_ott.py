@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import json
 import sqlite3
 from datetime import date
@@ -40,7 +41,7 @@ def tmdb_get(endpoint, params=None):
     return r.json()
 
 
-def sync_provider(conn, lang, provider_name, provider_id, pages=3):
+def sync_provider(conn, lang, provider_name, provider_id, pages=500):
     today = date.today().isoformat()
     cur = conn.cursor()
     total = 0
@@ -86,6 +87,7 @@ def sync_provider(conn, lang, provider_name, provider_id, pages=3):
             total += 1
         if page >= data.get("total_pages", 1):
             break
+        time.sleep(0.25)
     conn.commit()
     print(f"[+] {lang.upper()} | {provider_name}: synced {total} OTT releases")
 
@@ -97,7 +99,7 @@ def main():
     conn = sqlite3.connect(DB_PATH)
     for lang in ["ta", "en"]:
         for pname, pid in OTT_PROVIDERS.items():
-            sync_provider(conn, lang, pname, pid, pages=3)
+            sync_provider(conn, lang, pname, pid, pages=500)
     conn.close()
     print("[✓] OTT Monitor sync complete")
 
