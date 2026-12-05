@@ -257,7 +257,10 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
             break
 
     order_by = "popularity DESC"
-    if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
+    if catalog_id.endswith("-ott"):
+        where.append("providers IS NOT NULL AND providers != '[]' AND release_date != '' AND release_date <= date('now')")
+        order_by = "release_date DESC, popularity DESC"
+    elif catalog_id.endswith("-latest"):
         order_by = "release_date DESC, popularity DESC"
     elif catalog_id.endswith("-best"):
         order_by = "vote_average DESC, popularity DESC"
@@ -382,7 +385,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 elif catalog_id.startswith("animated"):
                     where.append("is_animated = 1")
                 if catalog_id.endswith("-ott"):
-                    where.append("release_date != '' AND release_date <= date('now')")
+                    where.append("providers IS NOT NULL AND providers != '[]' AND release_date != '' AND release_date <= date('now')")
                 order_by = "popularity DESC"
                 if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
                     order_by = "release_date DESC, popularity DESC"
