@@ -97,6 +97,12 @@ def main():
         print("ERROR: TMDB_API_KEY not set", file=sys.stderr)
         sys.exit(1)
     conn = sqlite3.connect(DB_PATH)
+    for col in ["roles TEXT", "media_type TEXT DEFAULT 'movie'", "providers TEXT"]:
+        try:
+            conn.execute(f"ALTER TABLE movies ADD COLUMN {col}")
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
     for lang in ["ta", "en"]:
         for pname, pid in OTT_PROVIDERS.items():
             sync_provider(conn, lang, pname, pid, pages=500)
