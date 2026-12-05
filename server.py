@@ -39,6 +39,11 @@ def get_conn():
     ensure_db()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("ALTER TABLE movies ADD COLUMN roles TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -56,7 +61,7 @@ def tmdb_get(endpoint, params=None):
     return r.json()
 
 
-def upsert_tmdb_movies(conn, movies_list, extra_actor=None):
+def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None):
     if not movies_list:
         return
     cur = conn.cursor()
@@ -69,20 +74,24 @@ def upsert_tmdb_movies(conn, movies_list, extra_actor=None):
         genres = [GENRE_ID_TO_NAME[gid] for gid in m.get("genre_ids", []) if gid in GENRE_ID_TO_NAME]
         is_anim = 1 if ("Animation" in genres or 16 in m.get("genre_ids", [])) else 0
         actors = [extra_actor] if extra_actor else []
+        roles = [extra_role] if extra_role else []
+        if "Comedy" in genres and "Comedian" not in roles:
+            roles.append("Comedian")
         cur.execute("""
             INSERT INTO movies (
                 tmdb_id, imdb_id, title, original_lang, release_year, release_date,
                 popularity, vote_average, poster_path, backdrop_path, overview,
-                genres, actors, is_animated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                genres, actors, is_animated, roles
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(tmdb_id) DO UPDATE SET
                 popularity=MAX(movies.popularity, excluded.popularity),
-                vote_average=CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END
+                vote_average=CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END,
+                roles=COALESCE(excluded.roles, movies.roles)
         """, (
             tid, None, m.get("title", ""), m.get("original_language", ""),
             rel_year, rel_date, m.get("popularity", 0.0), m.get("vote_average", 0.0),
             m.get("poster_path"), m.get("backdrop_path"), m.get("overview", ""),
-            json.dumps(genres), json.dumps(actors), is_anim
+            json.dumps(genres), json.dumps(actors), is_anim, json.dumps(roles)
         ))
     conn.commit()
 
@@ -93,13 +102,21 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
     conn = get_conn()
     try:
         if search:
-            # 1. Search person (actor) and pull their filmography
+            # 1. Search person (actor/director/music) and pull their filmography with role
             people = tmdb_get("/search/person", {"query": search}).get("results", [])
             if people:
                 person = people[0]
-                credits = tmdb_get(f"/person/{person['id']}/movie_credits").get("cast", [])
-                credits.sort(key=lambda x: x.get("popularity", 0), reverse=True)
-                upsert_tmdb_movies(conn, credits, extra_actor=person.get("name"))
+                gender = person.get("gender", 0)
+                credits_data = tmdb_get(f"/person/{person['id']}/movie_credits")
+                cast = credits_data.get("cast", [])
+                cast.sort(key=lambda x: x.get("popularity", 0), reverse=True)
+                cast_role = "Heroine" if gender == 1 else "Hero"
+                upsert_tmdb_movies(conn, cast, extra_actor=person.get("name"), extra_role=cast_role)
+                crew = credits_data.get("crew", [])
+                directors = [c for c in crew if c.get("job") == "Director"]
+                musicians = [c for c in crew if "Music" in (c.get("job") or "") or "Composer" in (c.get("job") or "")]
+                upsert_tmdb_movies(conn, directors, extra_actor=person.get("name"), extra_role="Director")
+                upsert_tmdb_movies(conn, musicians, extra_actor=person.get("name"), extra_role="Music Director")
             # 2. Also search movie titles directly
             m_res = tmdb_get("/search/movie", {"query": search}).get("results", [])
             upsert_tmdb_movies(conn, m_res)
@@ -251,6 +268,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 catalog_id = qs.get("catalog", ["tamil-movies"])[0]
                 genre = qs.get("genre", [None])[0]
                 year = qs.get("year", [None])[0]
+                role = qs.get("role", [None])[0]
                 search = qs.get("search", [None])[0]
                 skip = int(qs.get("skip", ["0"])[0])
                 conn = get_conn()
@@ -267,6 +285,9 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 if year and year.isdigit():
                     where.append("release_year = ?")
                     params.append(int(year))
+                if role:
+                    where.append("roles LIKE ?")
+                    params.append(f'%"{role}"%')
                 if search:
                     where.append("(title LIKE ? OR actors LIKE ?)")
                     q = f"%{search}%"

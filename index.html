@@ -59,6 +59,14 @@
       <option>Thriller</option>
     </select>
     <select id="yearFilter"><option value="">All Years</option></select>
+    <select id="roleFilter">
+      <option value="">All Roles</option>
+      <option value="Hero">Hero (Actor)</option>
+      <option value="Heroine">Heroine (Actress)</option>
+      <option value="Director">Director</option>
+      <option value="Music Director">Music Director</option>
+      <option value="Comedian">Comedian</option>
+    </select>
     <input id="searchInput" type="text" placeholder="Search title or actor (e.g. Vijay, Avengers)..." />
   </div>
 
@@ -102,6 +110,7 @@
     });
 
     document.getElementById("genreFilter").onchange = loadMovies;
+    document.getElementById("roleFilter").onchange = loadMovies;
     yearSel.onchange = loadMovies;
     let timer;
     document.getElementById("searchInput").oninput = () => {
@@ -119,9 +128,11 @@
       const params = new URLSearchParams({ catalog: currentCat });
       const g = document.getElementById("genreFilter").value;
       const y = yearSel.value;
+      const r = document.getElementById("roleFilter").value;
       const s = document.getElementById("searchInput").value.trim();
       if (g) params.set("genre", g);
       if (y) params.set("year", y);
+      if (r) params.set("role", r);
       if (s) params.set("search", s);
 
       try {
