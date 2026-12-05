@@ -264,6 +264,16 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH), "db_size": size})
             if path == "/manifest.json":
                 return self.send_json(get_manifest())
+            if path == "/api/people":
+                conn = get_conn()
+                rows = conn.execute("SELECT actors FROM movies WHERE actors IS NOT NULL").fetchall()
+                conn.close()
+                seen = set()
+                for r in rows:
+                    for a in json.loads(r["actors"] or "[]"):
+                        if a:
+                            seen.add(a)
+                return self.send_json({"people": sorted(seen)})
             if path == "/api/movies":
                 catalog_id = qs.get("catalog", ["tamil-movies"])[0]
                 genre = qs.get("genre", [None])[0]

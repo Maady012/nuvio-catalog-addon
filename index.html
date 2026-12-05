@@ -67,7 +67,8 @@
       <option value="Music Director">Music Director</option>
       <option value="Comedian">Comedian</option>
     </select>
-    <input id="searchInput" type="text" placeholder="Search title or actor (e.g. Vijay, Avengers)..." />
+    <input id="searchInput" list="peopleList" type="text" placeholder="Search or pick actor/title (e.g. Suriya, Vijay)..." />
+    <datalist id="peopleList"></datalist>
   </div>
 
   <div id="grid" class="grid"></div>
@@ -105,7 +106,22 @@
         document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         currentCat = btn.dataset.cat;
-        loadMovies();
+        async function loadPeople() {
+      try {
+        const res = await fetch("/api/people");
+        const data = await res.json();
+        const dl = document.getElementById("peopleList");
+        dl.innerHTML = "";
+        (data.people || []).forEach(p => {
+          const opt = document.createElement("option");
+          opt.value = p;
+          dl.appendChild(opt);
+        });
+      } catch (e) {}
+    }
+
+    loadPeople();
+    loadMovies();
       };
     });
 
@@ -183,6 +199,21 @@
       document.getElementById("modalBg").classList.remove("open");
     }
 
+    async function loadPeople() {
+      try {
+        const res = await fetch("/api/people");
+        const data = await res.json();
+        const dl = document.getElementById("peopleList");
+        dl.innerHTML = "";
+        (data.people || []).forEach(p => {
+          const opt = document.createElement("option");
+          opt.value = p;
+          dl.appendChild(opt);
+        });
+      } catch (e) {}
+    }
+
+    loadPeople();
     loadMovies();
   </script>
 </body>
