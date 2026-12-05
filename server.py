@@ -23,6 +23,11 @@ GENRES = [
     "Drama", "Family", "Fantasy", "Horror", "Mystery",
     "Romance", "Sci-Fi", "Thriller"
 ]
+ROLE_PRESETS = [
+    "Hero: Vijay", "Hero: Suriya", "Hero: Rajinikanth", "Hero: Ajith Kumar",
+    "Hero: Kamal Haasan", "Hero: Dhanush", "Hero: Vikram",
+    "Director: Lokesh Kanagaraj", "Music: Anirudh Ravichander", "Comedian: Vadivelu"
+]
 YEARS = [str(y) for y in range(2026, 1989, -1)]
 
 
@@ -150,7 +155,7 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
 
 def get_manifest():
     extra = [
-        {"name": "genre", "options": GENRES + YEARS, "isRequired": False},
+        {"name": "genre", "options": GENRES + ROLE_PRESETS + YEARS, "isRequired": False},
         {"name": "search", "isRequired": False},
         {"name": "skip", "isRequired": False},
     ]
@@ -186,6 +191,12 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         if genre.isdigit() and len(genre) == 4:
             where.append("release_year = ?")
             params.append(int(genre))
+        elif ":" in genre:
+            person_name = genre.split(":", 1)[1].strip()
+            live_tmdb_hydrate(catalog_id, search=person_name)
+            where.append("(title LIKE ? OR actors LIKE ?)")
+            q = f"%{person_name}%"
+            params.extend([q, q])
         else:
             where.append("genres LIKE ?")
             params.append(f'%"{genre}"%')
