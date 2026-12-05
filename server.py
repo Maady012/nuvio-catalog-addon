@@ -114,6 +114,7 @@ def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None, ext
             ON CONFLICT(tmdb_id) DO UPDATE SET
                 popularity=MAX(movies.popularity, excluded.popularity),
                 vote_average=CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END,
+                actors=CASE WHEN excluded.actors != '[]' AND (movies.actors IS NULL OR movies.actors = '[]') THEN excluded.actors ELSE movies.actors END,
                 roles=COALESCE(excluded.roles, movies.roles),
                 providers=CASE WHEN excluded.providers != '[]' THEN excluded.providers ELSE movies.providers END
         """, (
