@@ -68,6 +68,10 @@ def sync_provider(conn, lang, provider_name, provider_id, pages=500):
             rel_year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else None
             genres = [GENRE_MAP[g] for g in m.get("genre_ids", []) if g in GENRE_MAP]
             is_anim = 1 if "Animation" in genres else 0
+            row = cur.execute("SELECT providers FROM movies WHERE tmdb_id = ?", (tid,)).fetchone()
+            existing_p = json.loads(row[0]) if row and row[0] else []
+            if provider_name not in existing_p:
+                existing_p.append(provider_name)
             cur.execute("""
                 INSERT INTO movies (
                     tmdb_id, imdb_id, title, original_lang, release_year, release_date,
@@ -82,7 +86,7 @@ def sync_provider(conn, lang, provider_name, provider_id, pages=500):
                 tid, None, m["title"], m.get("original_language", lang),
                 rel_year, rel_date, m.get("popularity", 0.0), m.get("vote_average", 0.0),
                 m.get("poster_path"), m.get("backdrop_path"), m.get("overview", ""),
-                json.dumps(genres), "[]", is_anim, json.dumps([provider_name])
+                json.dumps(genres), "[]", is_anim, json.dumps(existing_p)
             ))
             total += 1
         if page >= data.get("total_pages", 1):
