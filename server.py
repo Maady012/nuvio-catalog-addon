@@ -44,13 +44,21 @@ ROLE_PRESETS = [
 YEARS = [str(y) for y in range(2026, 1989, -1)]
 
 
-def ensure_db():
-    if not os.path.exists(DB_PATH) and GITHUB_DB_URL:
-        print(f"[*] Downloading {DB_PATH} from {GITHUB_DB_URL}...")
+def ensure_db(force=False):
+    import time
+    needs_download = force or not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0
+    if not needs_download and os.path.exists(DB_PATH):
+        age = time.time() - os.path.getmtime(DB_PATH)
+        if age > 6 * 3600:
+            needs_download = True
+    if needs_download and GITHUB_DB_URL:
+        print(f"[*] Downloading latest {DB_PATH} from {GITHUB_DB_URL}...")
         r = requests.get(GITHUB_DB_URL, timeout=60)
         r.raise_for_status()
-        with open(DB_PATH, "wb") as f:
+        tmp_path = DB_PATH + ".tmp"
+        with open(tmp_path, "wb") as f:
             f.write(r.content)
+        os.replace(tmp_path, DB_PATH)
 
 
 def get_conn():
@@ -357,6 +365,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
             if path == "/health":
                 size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
                 return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH), "db_size": size})
+            if path == "/refresh-db":
+                ensure_db(force=True)
+                size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+                return self.send_json({"status": "refreshed", "db_size": size})
             if path == "/manifest.json":
                 return self.send_json(get_manifest())
             if path == "/api/people":
