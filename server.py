@@ -129,27 +129,31 @@ class CatalogHandler(BaseHTTPRequestHandler):
         self.send_json({}, 204)
 
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path.rstrip("/")
-        qs = urllib.parse.parse_qs(parsed.query)
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path.rstrip("/")
+            qs = urllib.parse.parse_qs(parsed.query)
 
-        if path == "/health":
-            return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH)})
-        if path == "/manifest.json":
-            return self.send_json(get_manifest())
+            if path == "/health":
+                size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+                return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH), "db_size": size})
+            if path == "/manifest.json":
+                return self.send_json(get_manifest())
 
-        if path.startswith("/catalog/movie/") and path.endswith(".json"):
-            parts = path[len("/catalog/movie/"):-len(".json")].split("/", 1)
-            catalog_id = parts[0]
-            extra_qs = urllib.parse.parse_qs(parts[1]) if len(parts) > 1 else {}
-            merged = {**extra_qs, **qs}
-            genre = merged.get("genre", [None])[0]
-            year = merged.get("year", [None])[0]
-            search = merged.get("search", [None])[0]
-            skip = int(merged.get("skip", ["0"])[0])
-            return self.send_json(query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
+            if path.startswith("/catalog/movie/") and path.endswith(".json"):
+                parts = path[len("/catalog/movie/"):-len(".json")].split("/", 1)
+                catalog_id = parts[0]
+                extra_qs = urllib.parse.parse_qs(parts[1]) if len(parts) > 1 else {}
+                merged = {**extra_qs, **qs}
+                genre = merged.get("genre", [None])[0]
+                year = merged.get("year", [None])[0]
+                search = merged.get("search", [None])[0]
+                skip = int(merged.get("skip", ["0"])[0])
+                return self.send_json(query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
 
-        self.send_json({"error": "Not found"}, 404)
+            self.send_json({"error": "Not found"}, 404)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
 
 
 if __name__ == "__main__":
