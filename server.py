@@ -16,6 +16,7 @@ GENRE_NAME_TO_ID = {
     "Fantasy": 14, "History": 36, "Horror": 27, "Music": 10402,
     "Mystery": 9648, "Romance": 10749, "Sci-Fi": 878, "Thriller": 53
 }
+GENRE_ID_TO_NAME = {v: k for k, v in GENRE_NAME_TO_ID.items()}
 OTT_PROVIDERS = {
     "netflix": "8",
     "prime": "119",
