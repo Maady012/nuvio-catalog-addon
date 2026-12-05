@@ -201,11 +201,18 @@ def get_manifest():
             {"type": "movie", "id": "tamil-latest", "name": "Latest Tamil (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-best", "name": "Best Tamil (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-netflix", "name": "Tamil on Netflix (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-prime", "name": "Tamil on Prime Video (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-hotstar", "name": "Tamil on Hotstar (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-sunnxt", "name": "Tamil on Sun NXT (TMDB)", "extra": extra},
             {"type": "series", "id": "tamil-series", "name": "Tamil Series (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-movies", "name": "Hollywood Movies (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-latest", "name": "Latest Hollywood (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-best", "name": "Best Hollywood (TMDB)", "extra": extra},
             {"type": "movie", "id": "hollywood-ott", "name": "Hollywood OTT Releases (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-netflix", "name": "Hollywood on Netflix (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-prime", "name": "Hollywood on Prime Video (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-hotstar", "name": "Hollywood on Hotstar (TMDB)", "extra": extra},
             {"type": "series", "id": "hollywood-series", "name": "Hollywood Series (TMDB)", "extra": extra},
             {"type": "movie", "id": "animated-movies", "name": "Animated Movies (TMDB)", "extra": extra},
             {"type": "movie", "id": "animated-latest", "name": "Latest Animated (TMDB)", "extra": extra},
@@ -226,6 +233,14 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         where.append("original_lang = 'en' AND is_animated = 0")
     elif catalog_id.startswith("animated"):
         where.append("is_animated = 1")
+
+    provider = None
+    for p_key in OTT_PROVIDERS:
+        if catalog_id.endswith(f"-{p_key}"):
+            provider = p_key
+            where.append("providers LIKE ?")
+            params.append(f'%"{p_key}"%')
+            break
 
     order_by = "popularity DESC"
     if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
@@ -267,8 +282,8 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
     params.append(skip)
     rows = conn.execute(sql, params).fetchall()
     conn.close()
-    if (search or len(rows) < 15) and skip == 0:
-        live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search)
+    if (search or provider or len(rows) < 15) and skip == 0:
+        live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search, provider=provider)
         conn = get_conn()
         rows = conn.execute(sql, params).fetchall()
         conn.close()
