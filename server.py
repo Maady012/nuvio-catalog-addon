@@ -180,7 +180,7 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
                 res = data.get("results", [])
                 if not res:
                     break
-                upsert_tmdb_movies(conn, res, extra_provider=provider)
+                upsert_tmdb_movies(conn, res, extra_provider=provider or ("ott" if catalog_id.endswith("-ott") else None))
                 if page >= data.get("total_pages", 1):
                     break
     except Exception as e:
