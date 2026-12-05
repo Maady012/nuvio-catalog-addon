@@ -149,7 +149,7 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
                 params["with_watch_providers"] = OTT_PROVIDERS[provider]
                 params["watch_region"] = "IN"
                 params["primary_release_date.lte"] = date.today().isoformat()
-                params["sort_by"] = "primary_release_date.desc"
+                params["sort_by"] = "popularity.desc"
             elif catalog_id.endswith("-ott"):
                 from datetime import date
                 today = date.today().isoformat()
