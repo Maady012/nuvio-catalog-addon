@@ -51,7 +51,7 @@ def get_conn():
     ensure_db()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    for col in ["roles TEXT", "media_type TEXT DEFAULT 'movie'"]:
+    for col in ["roles TEXT", "media_type TEXT DEFAULT 'movie'", "providers TEXT"]:
         try:
             conn.execute(f"ALTER TABLE movies ADD COLUMN {col}")
             conn.commit()
@@ -74,7 +74,7 @@ def tmdb_get(endpoint, params=None):
     return r.json()
 
 
-def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None):
+def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None, extra_provider=None):
     if not movies_list:
         return
     cur = conn.cursor()
@@ -88,23 +88,25 @@ def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None):
         is_anim = 1 if ("Animation" in genres or 16 in m.get("genre_ids", [])) else 0
         actors = [extra_actor] if extra_actor else []
         roles = [extra_role] if extra_role else []
+        providers = [extra_provider] if extra_provider else []
         if "Comedy" in genres and "Comedian" not in roles:
             roles.append("Comedian")
         cur.execute("""
             INSERT INTO movies (
                 tmdb_id, imdb_id, title, original_lang, release_year, release_date,
                 popularity, vote_average, poster_path, backdrop_path, overview,
-                genres, actors, is_animated, roles
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                genres, actors, is_animated, roles, providers
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(tmdb_id) DO UPDATE SET
                 popularity=MAX(movies.popularity, excluded.popularity),
                 vote_average=CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END,
-                roles=COALESCE(excluded.roles, movies.roles)
+                roles=COALESCE(excluded.roles, movies.roles),
+                providers=CASE WHEN excluded.providers != '[]' THEN excluded.providers ELSE movies.providers END
         """, (
             tid, None, m.get("title", ""), m.get("original_language", ""),
             rel_year, rel_date, m.get("popularity", 0.0), m.get("vote_average", 0.0),
             m.get("poster_path"), m.get("backdrop_path"), m.get("overview", ""),
-            json.dumps(genres), json.dumps(actors), is_anim, json.dumps(roles)
+            json.dumps(genres), json.dumps(actors), is_anim, json.dumps(roles), json.dumps(providers)
         ))
     conn.commit()
 
@@ -171,7 +173,7 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
                 res = data.get("results", [])
                 if not res:
                     break
-                upsert_tmdb_movies(conn, res)
+                upsert_tmdb_movies(conn, res, extra_provider=provider)
                 if page >= data.get("total_pages", 1):
                     break
     except Exception as e:
@@ -372,6 +374,9 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 if role:
                     where.append("roles LIKE ?")
                     params.append(f'%"{role}"%')
+                if provider:
+                    where.append("providers LIKE ?")
+                    params.append(f'%"{provider}"%')
                 if search:
                     where.append("(title LIKE ? OR actors LIKE ?)")
                     q = f"%{search}%"
