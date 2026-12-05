@@ -3,20 +3,12 @@ import json
 import sqlite3
 import urllib.parse
 import requests
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 DB_PATH = os.environ.get("DB_PATH", "movies.db")
 GITHUB_DB_URL = os.environ.get("GITHUB_DB_URL", "")
+PORT = int(os.environ.get("PORT", "8765"))
 TMDB_IMG = "https://image.tmdb.org/t/p"
-
-app = FastAPI(title="Nuvio Curated Catalogs")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
@@ -42,13 +34,7 @@ def get_conn():
     return conn
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "db_exists": os.path.exists(DB_PATH)}
-
-
-@app.get("/manifest.json")
-def manifest():
+def get_manifest():
     extra = [
         {"name": "genre", "options": GENRES + YEARS, "isRequired": False},
         {"name": "search", "isRequired": False},
@@ -82,7 +68,6 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
     elif catalog_id == "animated-movies":
         where.append("is_animated = 1")
 
-    # Support year passed either via `year` param or `genre` param (Stremio style)
     if genre:
         if genre.isdigit() and len(genre) == 4:
             where.append("release_year = ?")
@@ -128,16 +113,45 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
     return {"metas": metas}
 
 
-@app.get("/catalog/movie/{catalog_id}.json")
-def catalog_root(catalog_id: str, genre: str = None, year: str = None, search: str = None, skip: int = 0):
-    return query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip)
+class CatalogHandler(BaseHTTPRequestHandler):
+    def send_json(self, data, status=200):
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_json({}, 204)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/")
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/health":
+            return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH)})
+        if path == "/manifest.json":
+            return self.send_json(get_manifest())
+
+        if path.startswith("/catalog/movie/") and path.endswith(".json"):
+            parts = path[len("/catalog/movie/"):-len(".json")].split("/", 1)
+            catalog_id = parts[0]
+            extra_qs = urllib.parse.parse_qs(parts[1]) if len(parts) > 1 else {}
+            merged = {**extra_qs, **qs}
+            genre = merged.get("genre", [None])[0]
+            year = merged.get("year", [None])[0]
+            search = merged.get("search", [None])[0]
+            skip = int(merged.get("skip", ["0"])[0])
+            return self.send_json(query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
+
+        self.send_json({"error": "Not found"}, 404)
 
 
-@app.get("/catalog/movie/{catalog_id}/{extra}.json")
-def catalog_extra(catalog_id: str, extra: str):
-    parsed = urllib.parse.parse_qs(extra)
-    genre = parsed.get("genre", [None])[0]
-    year = parsed.get("year", [None])[0]
-    search = parsed.get("search", [None])[0]
-    skip = int(parsed.get("skip", ["0"])[0])
-    return query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip)
+if __name__ == "__main__":
+    print(f"[*] Starting Nuvio Catalog Addon on http://0.0.0.0:{PORT}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), CatalogHandler).serve_forever()
