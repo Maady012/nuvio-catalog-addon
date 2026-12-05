@@ -136,8 +136,12 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
             elif catalog_id.startswith("animated"):
                 params["with_genres"] = "16"
             if catalog_id.endswith("-ott"):
+                from datetime import date
+                today = date.today().isoformat()
                 params["with_watch_monetization_types"] = "flatrate"
+                params["with_release_type"] = "4"
                 params["watch_region"] = "IN"
+                params["primary_release_date.lte"] = today
                 params["sort_by"] = "primary_release_date.desc"
             elif catalog_id.endswith("-latest"):
                 params["sort_by"] = "primary_release_date.desc"
@@ -326,12 +330,19 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 skip = int(qs.get("skip", ["0"])[0])
                 conn = get_conn()
                 where, params = [], []
-                if catalog_id == "tamil-movies":
+                if catalog_id.startswith("tamil"):
                     where.append("original_lang = 'ta'")
-                elif catalog_id == "hollywood-movies":
+                elif catalog_id.startswith("hollywood"):
                     where.append("original_lang = 'en' AND is_animated = 0")
-                elif catalog_id == "animated-movies":
+                elif catalog_id.startswith("animated"):
                     where.append("is_animated = 1")
+                if catalog_id.endswith("-ott"):
+                    where.append("release_date != '' AND release_date <= date('now')")
+                order_by = "popularity DESC"
+                if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
+                    order_by = "release_date DESC, popularity DESC"
+                elif catalog_id.endswith("-best"):
+                    order_by = "vote_average DESC, popularity DESC"
                 if genre:
                     where.append("genres LIKE ?")
                     params.append(f'%"{genre}"%')
@@ -346,7 +357,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     q = f"%{search}%"
                     params.extend([q, q])
                 where_sql = " AND ".join(where) if where else "1=1"
-                sql = f"SELECT * FROM movies WHERE {where_sql} ORDER BY popularity DESC LIMIT 500 OFFSET ?"
+                sql = f"SELECT * FROM movies WHERE {where_sql} ORDER BY {order_by} LIMIT 500 OFFSET ?"
                 params.append(skip)
                 rows = conn.execute(sql, params).fetchall()
                 conn.close()
