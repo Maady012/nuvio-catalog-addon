@@ -352,13 +352,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     where.append("original_lang = 'en' AND is_animated = 0")
                 elif catalog_id.startswith("animated"):
                     where.append("is_animated = 1")
-                if provider and provider in OTT_PROVIDERS:
-                from datetime import date
-                params["with_watch_providers"] = OTT_PROVIDERS[provider]
-                params["watch_region"] = "IN"
-                params["primary_release_date.lte"] = date.today().isoformat()
-                params["sort_by"] = "primary_release_date.desc"
-            elif catalog_id.endswith("-ott"):
+                if catalog_id.endswith("-ott") or provider:
                     where.append("release_date != '' AND release_date <= date('now')")
                 order_by = "popularity DESC"
                 if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
