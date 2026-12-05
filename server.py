@@ -44,11 +44,12 @@ def get_conn():
     ensure_db()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("ALTER TABLE movies ADD COLUMN roles TEXT")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
+    for col in ["roles TEXT", "media_type TEXT DEFAULT 'movie'"]:
+        try:
+            conn.execute(f"ALTER TABLE movies ADD COLUMN {col}")
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 
@@ -161,16 +162,27 @@ def get_manifest():
     ]
     return {
         "id": "org.nuvio.curatedcatalog",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "name": "Nuvio Curated Catalogs",
-        "description": "Tamil, Hollywood & Animated Movies (TMDB + IMDb IDs for MediaFusion/AIOStreams)",
+        "description": "Tamil, Hollywood, Animated & OTT Movies/Series (TMDB + IMDb IDs)",
         "resources": ["catalog"],
-        "types": ["movie"],
+        "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:"],
         "catalogs": [
-            {"type": "movie", "id": "tamil-movies", "name": "Tamil Movies", "extra": extra},
-            {"type": "movie", "id": "hollywood-movies", "name": "Hollywood Movies", "extra": extra},
-            {"type": "movie", "id": "animated-movies", "name": "Animated Movies", "extra": extra},
+            {"type": "movie", "id": "tamil-movies", "name": "Tamil Movies (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-latest", "name": "Latest Tamil (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-best", "name": "Best Tamil (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases (TMDB)", "extra": extra},
+            {"type": "series", "id": "tamil-series", "name": "Tamil Series (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-movies", "name": "Hollywood Movies (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-latest", "name": "Latest Hollywood (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-best", "name": "Best Hollywood (TMDB)", "extra": extra},
+            {"type": "movie", "id": "hollywood-ott", "name": "Hollywood OTT Releases (TMDB)", "extra": extra},
+            {"type": "series", "id": "hollywood-series", "name": "Hollywood Series (TMDB)", "extra": extra},
+            {"type": "movie", "id": "animated-movies", "name": "Animated Movies (TMDB)", "extra": extra},
+            {"type": "movie", "id": "animated-latest", "name": "Latest Animated (TMDB)", "extra": extra},
+            {"type": "movie", "id": "animated-best", "name": "Best Animated (TMDB)", "extra": extra},
+            {"type": "series", "id": "animated-series", "name": "Animated Series (TMDB)", "extra": extra},
         ],
     }
 
@@ -180,12 +192,18 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
     where = []
     params = []
 
-    if catalog_id == "tamil-movies":
+    if catalog_id.startswith("tamil"):
         where.append("original_lang = 'ta'")
-    elif catalog_id == "hollywood-movies":
+    elif catalog_id.startswith("hollywood"):
         where.append("original_lang = 'en' AND is_animated = 0")
-    elif catalog_id == "animated-movies":
+    elif catalog_id.startswith("animated"):
         where.append("is_animated = 1")
+
+    order_by = "popularity DESC"
+    if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
+        order_by = "release_date DESC, popularity DESC"
+    elif catalog_id.endswith("-best"):
+        order_by = "vote_average DESC, popularity DESC"
 
     if genre:
         if genre.isdigit() and len(genre) == 4:
@@ -215,7 +233,7 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         SELECT tmdb_id, imdb_id, title, release_year, vote_average, poster_path, backdrop_path, overview
         FROM movies
         WHERE {where_sql}
-        ORDER BY popularity DESC
+        ORDER BY {order_by}
         LIMIT 50 OFFSET ?
     """
     params.append(skip)
