@@ -1,0 +1,36 @@
+name: OTT Release Calendar Monitor
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ott-monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Monitor & Sync OTT Releases
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: python sync_ott.py
+
+      - name: Upload updated movies.db to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-db
+          name: Latest Movies Database
+          files: movies.db
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
