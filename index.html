@@ -75,6 +75,15 @@
       <option value="Music Director">Music Director</option>
       <option value="Comedian">Comedian</option>
     </select>
+    <select id="providerFilter">
+      <option value="">All OTT</option>
+      <option value="netflix">Netflix</option>
+      <option value="prime">Prime Video</option>
+      <option value="hotstar">Disney+ Hotstar</option>
+      <option value="sunnxt">Sun NXT</option>
+      <option value="zee5">Zee5</option>
+      <option value="sonyliv">SonyLIV</option>
+    </select>
     <input id="searchInput" list="peopleList" type="text" placeholder="Search or pick actor/title (e.g. Suriya, Vijay)..." />
     <datalist id="peopleList"></datalist>
   </div>
@@ -135,6 +144,7 @@
 
     document.getElementById("genreFilter").onchange = loadMovies;
     document.getElementById("roleFilter").onchange = loadMovies;
+    document.getElementById("providerFilter").onchange = loadMovies;
     yearSel.onchange = loadMovies;
     let timer;
     document.getElementById("searchInput").oninput = () => {
@@ -153,10 +163,12 @@
       const g = document.getElementById("genreFilter").value;
       const y = yearSel.value;
       const r = document.getElementById("roleFilter").value;
+      const p = document.getElementById("providerFilter").value;
       const s = document.getElementById("searchInput").value.trim();
       if (g) params.set("genre", g);
       if (y) params.set("year", y);
       if (r) params.set("role", r);
+      if (p) params.set("provider", p);
       if (s) params.set("search", s);
 
       try {

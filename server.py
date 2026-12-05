@@ -16,7 +16,14 @@ GENRE_NAME_TO_ID = {
     "Fantasy": 14, "History": 36, "Horror": 27, "Music": 10402,
     "Mystery": 9648, "Romance": 10749, "Sci-Fi": 878, "Thriller": 53
 }
-GENRE_ID_TO_NAME = {v: k for k, v in GENRE_NAME_TO_ID.items()}
+OTT_PROVIDERS = {
+    "netflix": "8",
+    "prime": "119",
+    "hotstar": "122",
+    "sunnxt": "309",
+    "zee5": "232",
+    "sonyliv": "237",
+}
 
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
@@ -102,7 +109,7 @@ def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None):
     conn.commit()
 
 
-def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
+def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=None):
     if not TMDB_API_KEY:
         return
     conn = get_conn()
@@ -135,7 +142,13 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
                 params["without_genres"] = "16"
             elif catalog_id.startswith("animated"):
                 params["with_genres"] = "16"
-            if catalog_id.endswith("-ott"):
+            if provider and provider in OTT_PROVIDERS:
+                from datetime import date
+                params["with_watch_providers"] = OTT_PROVIDERS[provider]
+                params["watch_region"] = "IN"
+                params["primary_release_date.lte"] = date.today().isoformat()
+                params["sort_by"] = "primary_release_date.desc"
+            elif catalog_id.endswith("-ott"):
                 from datetime import date
                 today = date.today().isoformat()
                 params["with_watch_monetization_types"] = "flatrate"
@@ -326,6 +339,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 genre = qs.get("genre", [None])[0]
                 year = qs.get("year", [None])[0]
                 role = qs.get("role", [None])[0]
+                provider = qs.get("provider", [None])[0]
                 search = qs.get("search", [None])[0]
                 skip = int(qs.get("skip", ["0"])[0])
                 conn = get_conn()
@@ -336,7 +350,13 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     where.append("original_lang = 'en' AND is_animated = 0")
                 elif catalog_id.startswith("animated"):
                     where.append("is_animated = 1")
-                if catalog_id.endswith("-ott"):
+                if provider and provider in OTT_PROVIDERS:
+                from datetime import date
+                params["with_watch_providers"] = OTT_PROVIDERS[provider]
+                params["watch_region"] = "IN"
+                params["primary_release_date.lte"] = date.today().isoformat()
+                params["sort_by"] = "primary_release_date.desc"
+            elif catalog_id.endswith("-ott"):
                     where.append("release_date != '' AND release_date <= date('now')")
                 order_by = "popularity DESC"
                 if catalog_id.endswith("-latest") or catalog_id.endswith("-ott"):
@@ -361,8 +381,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 params.append(skip)
                 rows = conn.execute(sql, params).fetchall()
                 conn.close()
-                if (search or len(rows) < 15) and skip == 0:
-                    live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search)
+                if (search or provider or len(rows) < 15) and skip == 0:
+                    live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search, provider=provider)
                     conn = get_conn()
                     rows = conn.execute(sql, params).fetchall()
                     conn.close()
