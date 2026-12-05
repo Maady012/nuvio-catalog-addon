@@ -128,13 +128,22 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
             upsert_tmdb_movies(conn, m_res)
         else:
             params = {"sort_by": "popularity.desc", "include_adult": "false"}
-            if catalog_id == "tamil-movies":
+            if catalog_id.startswith("tamil"):
                 params["with_original_language"] = "ta"
-            elif catalog_id == "hollywood-movies":
+            elif catalog_id.startswith("hollywood"):
                 params["with_original_language"] = "en"
                 params["without_genres"] = "16"
-            elif catalog_id == "animated-movies":
+            elif catalog_id.startswith("animated"):
                 params["with_genres"] = "16"
+            if catalog_id.endswith("-ott"):
+                params["with_watch_monetization_types"] = "flatrate"
+                params["watch_region"] = "IN"
+                params["sort_by"] = "primary_release_date.desc"
+            elif catalog_id.endswith("-latest"):
+                params["sort_by"] = "primary_release_date.desc"
+            elif catalog_id.endswith("-best"):
+                params["sort_by"] = "vote_average.desc"
+                params["vote_count.gte"] = 50
             if genre and genre in GENRE_NAME_TO_ID:
                 gid = str(GENRE_NAME_TO_ID[genre])
                 params["with_genres"] = f"{params['with_genres']},{gid}" if "with_genres" in params else gid
