@@ -7,8 +7,16 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 DB_PATH = os.environ.get("DB_PATH", "movies.db")
 GITHUB_DB_URL = os.environ.get("GITHUB_DB_URL", "")
+TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 PORT = int(os.environ.get("PORT", "8765"))
 TMDB_IMG = "https://image.tmdb.org/t/p"
+GENRE_NAME_TO_ID = {
+    "Action": 28, "Adventure": 12, "Animation": 16, "Comedy": 35,
+    "Crime": 80, "Documentary": 99, "Drama": 18, "Family": 10751,
+    "Fantasy": 14, "History": 36, "Horror": 27, "Music": 10402,
+    "Mystery": 9648, "Romance": 10749, "Sci-Fi": 878, "Thriller": 53
+}
+GENRE_ID_TO_NAME = {v: k for k, v in GENRE_NAME_TO_ID.items()}
 
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
@@ -32,6 +40,89 @@ def get_conn():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def tmdb_get(endpoint, params=None):
+    if not TMDB_API_KEY:
+        return {}
+    params = dict(params or {})
+    headers = {}
+    if TMDB_API_KEY.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {TMDB_API_KEY}"
+    else:
+        params["api_key"] = TMDB_API_KEY
+    r = requests.get(f"https://api.themoviedb.org/3{endpoint}", params=params, headers=headers, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
+def upsert_tmdb_movies(conn, movies_list, extra_actor=None):
+    if not movies_list:
+        return
+    cur = conn.cursor()
+    for m in movies_list:
+        tid = m.get("id")
+        if not tid or not m.get("title"):
+            continue
+        rel_date = m.get("release_date") or ""
+        rel_year = int(rel_date[:4]) if len(rel_date) >= 4 and rel_date[:4].isdigit() else None
+        genres = [GENRE_ID_TO_NAME[gid] for gid in m.get("genre_ids", []) if gid in GENRE_ID_TO_NAME]
+        is_anim = 1 if ("Animation" in genres or 16 in m.get("genre_ids", [])) else 0
+        actors = [extra_actor] if extra_actor else []
+        cur.execute("""
+            INSERT INTO movies (
+                tmdb_id, imdb_id, title, original_lang, release_year, release_date,
+                popularity, vote_average, poster_path, backdrop_path, overview,
+                genres, actors, is_animated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tmdb_id) DO UPDATE SET
+                popularity=MAX(movies.popularity, excluded.popularity),
+                vote_average=CASE WHEN excluded.vote_average > 0 THEN excluded.vote_average ELSE movies.vote_average END
+        """, (
+            tid, None, m.get("title", ""), m.get("original_language", ""),
+            rel_year, rel_date, m.get("popularity", 0.0), m.get("vote_average", 0.0),
+            m.get("poster_path"), m.get("backdrop_path"), m.get("overview", ""),
+            json.dumps(genres), json.dumps(actors), is_anim
+        ))
+    conn.commit()
+
+
+def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
+    if not TMDB_API_KEY:
+        return
+    conn = get_conn()
+    try:
+        if search:
+            # 1. Search person (actor) and pull their filmography
+            people = tmdb_get("/search/person", {"query": search}).get("results", [])
+            if people:
+                person = people[0]
+                credits = tmdb_get(f"/person/{person['id']}/movie_credits").get("cast", [])
+                credits.sort(key=lambda x: x.get("popularity", 0), reverse=True)
+                upsert_tmdb_movies(conn, credits[:40], extra_actor=person.get("name"))
+            # 2. Also search movie titles directly
+            m_res = tmdb_get("/search/movie", {"query": search}).get("results", [])
+            upsert_tmdb_movies(conn, m_res[:20])
+        else:
+            params = {"sort_by": "popularity.desc", "include_adult": "false", "page": 1}
+            if catalog_id == "tamil-movies":
+                params["with_original_language"] = "ta"
+            elif catalog_id == "hollywood-movies":
+                params["with_original_language"] = "en"
+                params["without_genres"] = "16"
+            elif catalog_id == "animated-movies":
+                params["with_genres"] = "16"
+            if genre and genre in GENRE_NAME_TO_ID:
+                gid = str(GENRE_NAME_TO_ID[genre])
+                params["with_genres"] = f"{params['with_genres']},{gid}" if "with_genres" in params else gid
+            if year and str(year).isdigit():
+                params["primary_release_year"] = int(year)
+            res = tmdb_get("/discover/movie", params).get("results", [])
+            upsert_tmdb_movies(conn, res[:20])
+    except Exception as e:
+        print(f"[!] Live TMDB hydrate error: {e}")
+    finally:
+        conn.close()
 
 
 def get_manifest():
@@ -179,6 +270,11 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 params.append(skip)
                 rows = conn.execute(sql, params).fetchall()
                 conn.close()
+                if (search or len(rows) < 15) and skip == 0:
+                    live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search)
+                    conn = get_conn()
+                    rows = conn.execute(sql, params).fetchall()
+                    conn.close()
                 movies = []
                 for r in rows:
                     movies.append({
