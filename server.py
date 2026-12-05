@@ -221,6 +221,11 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
     params.append(skip)
     rows = conn.execute(sql, params).fetchall()
     conn.close()
+    if (search or len(rows) < 15) and skip == 0:
+        live_tmdb_hydrate(catalog_id, genre=genre, year=year, search=search)
+        conn = get_conn()
+        rows = conn.execute(sql, params).fetchall()
+        conn.close()
 
     metas = []
     for r in rows:
