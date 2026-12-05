@@ -99,12 +99,12 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
                 person = people[0]
                 credits = tmdb_get(f"/person/{person['id']}/movie_credits").get("cast", [])
                 credits.sort(key=lambda x: x.get("popularity", 0), reverse=True)
-                upsert_tmdb_movies(conn, credits[:40], extra_actor=person.get("name"))
+                upsert_tmdb_movies(conn, credits, extra_actor=person.get("name"))
             # 2. Also search movie titles directly
             m_res = tmdb_get("/search/movie", {"query": search}).get("results", [])
-            upsert_tmdb_movies(conn, m_res[:20])
+            upsert_tmdb_movies(conn, m_res)
         else:
-            params = {"sort_by": "popularity.desc", "include_adult": "false", "page": 1}
+            params = {"sort_by": "popularity.desc", "include_adult": "false"}
             if catalog_id == "tamil-movies":
                 params["with_original_language"] = "ta"
             elif catalog_id == "hollywood-movies":
@@ -117,8 +117,14 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None):
                 params["with_genres"] = f"{params['with_genres']},{gid}" if "with_genres" in params else gid
             if year and str(year).isdigit():
                 params["primary_release_year"] = int(year)
-            res = tmdb_get("/discover/movie", params).get("results", [])
-            upsert_tmdb_movies(conn, res[:20])
+            for page in range(1, 6):
+                data = tmdb_get("/discover/movie", {**params, "page": page})
+                res = data.get("results", [])
+                if not res:
+                    break
+                upsert_tmdb_movies(conn, res)
+                if page >= data.get("total_pages", 1):
+                    break
     except Exception as e:
         print(f"[!] Live TMDB hydrate error: {e}")
     finally:
@@ -266,7 +272,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     q = f"%{search}%"
                     params.extend([q, q])
                 where_sql = " AND ".join(where) if where else "1=1"
-                sql = f"SELECT * FROM movies WHERE {where_sql} ORDER BY popularity DESC LIMIT 60 OFFSET ?"
+                sql = f"SELECT * FROM movies WHERE {where_sql} ORDER BY popularity DESC LIMIT 500 OFFSET ?"
                 params.append(skip)
                 rows = conn.execute(sql, params).fetchall()
                 conn.close()
