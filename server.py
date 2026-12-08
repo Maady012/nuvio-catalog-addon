@@ -304,7 +304,7 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         FROM movies
         WHERE {where_sql}
         ORDER BY {order_by}
-        LIMIT 50 OFFSET ?
+        LIMIT 500 OFFSET ?
     """
     params.append(skip)
     rows = conn.execute(sql, params).fetchall()
@@ -327,6 +327,60 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
             "description": r["overview"] or "",
             "releaseInfo": str(r["release_year"]) if r["release_year"] else "",
             "imdbRating": str(round(r["vote_average"], 1)) if r["vote_average"] else None,
+        })
+    return {"metas": metas}
+
+
+def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, search: str = None, skip: int = 0):
+    """Fetch TV series directly from TMDB /discover/tv or /search/tv."""
+    if not TMDB_API_KEY:
+        return {"metas": []}
+    page = (skip // 20) + 1
+    results = []
+    try:
+        if search:
+            data = tmdb_get("/search/tv", {"query": search, "page": page, "include_adult": "false"})
+            results = data.get("results", [])
+        else:
+            params = {"sort_by": "popularity.desc", "include_adult": "false"}
+            if catalog_id.startswith("tamil"):
+                params["with_original_language"] = "ta"
+            elif catalog_id.startswith("hollywood"):
+                params["with_original_language"] = "en"
+                params["without_genres"] = "16"
+            elif catalog_id.startswith("animated"):
+                params["with_genres"] = "16"
+            if genre and genre in GENRE_NAME_TO_ID:
+                gid = str(GENRE_NAME_TO_ID[genre])
+                params["with_genres"] = f"{params['with_genres']},{gid}" if "with_genres" in params else gid
+            elif genre and str(genre).isdigit():
+                params["first_air_date_year"] = int(genre)
+            if year and str(year).isdigit():
+                params["first_air_date_year"] = int(year)
+            for p in range(page, page + 3):
+                data = tmdb_get("/discover/tv", {**params, "page": p})
+                res = data.get("results", [])
+                if not res:
+                    break
+                results.extend(res)
+                if p >= data.get("total_pages", 1):
+                    break
+    except Exception as e:
+        print(f"[!] Series TMDB fetch error: {e}")
+
+    metas = []
+    for r in results:
+        first_air = r.get("first_air_date") or ""
+        rel_year = first_air[:4] if len(first_air) >= 4 else ""
+        metas.append({
+            "id": f"tmdb:{r['id']}",
+            "type": "series",
+            "name": r.get("name") or r.get("original_name") or "Unknown",
+            "poster": f"{TMDB_IMG}/w500{r['poster_path']}" if r.get("poster_path") else None,
+            "background": f"{TMDB_IMG}/w1280{r['backdrop_path']}" if r.get("backdrop_path") else None,
+            "description": r.get("overview") or "",
+            "releaseInfo": rel_year,
+            "imdbRating": str(round(r["vote_average"], 1)) if r.get("vote_average") else None,
         })
     return {"metas": metas}
 
@@ -448,8 +502,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
                     })
                 return self.send_json({"movies": movies})
 
-            if path.startswith("/catalog/movie/") and path.endswith(".json"):
-                parts = path[len("/catalog/movie/"):-len(".json")].split("/", 1)
+            if (path.startswith("/catalog/movie/") or path.startswith("/catalog/series/")) and path.endswith(".json"):
+                prefix = "/catalog/series/" if path.startswith("/catalog/series/") else "/catalog/movie/"
+                media_type = "series" if prefix == "/catalog/series/" else "movie"
+                parts = path[len(prefix):-len(".json")].split("/", 1)
                 catalog_id = parts[0]
                 extra_qs = urllib.parse.parse_qs(parts[1]) if len(parts) > 1 else {}
                 merged = {**extra_qs, **qs}
@@ -457,6 +513,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 year = merged.get("year", [None])[0]
                 search = merged.get("search", [None])[0]
                 skip = int(merged.get("skip", ["0"])[0])
+                if media_type == "series":
+                    return self.send_json(query_series_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
                 return self.send_json(query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
 
             self.send_json({"error": "Not found"}, 404)
