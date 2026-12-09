@@ -1,9 +1,16 @@
 import os
 import json
+import gzip
+import time
+import threading
 import sqlite3
 import urllib.parse
 import requests
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+_CACHE_LOCK = threading.Lock()
+_RESPONSE_CACHE = {}
+CACHE_TTL = 300
 
 DB_PATH = os.environ.get("DB_PATH", "movies.db")
 GITHUB_DB_URL = os.environ.get("GITHUB_DB_URL", "")
@@ -304,7 +311,7 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         FROM movies
         WHERE {where_sql}
         ORDER BY {order_by}
-        LIMIT 500 OFFSET ?
+        LIMIT 100 OFFSET ?
     """
     params.append(skip)
     rows = conn.execute(sql, params).fetchall()
@@ -387,12 +394,19 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
 
 class CatalogHandler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
-        body = json.dumps(data).encode("utf-8")
+        body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        use_gzip = "gzip" in self.headers.get("Accept-Encoding", "").lower() and len(body) > 512
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=6)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
+        if status == 200:
+            self.send_header("Cache-Control", "public, max-age=300")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -422,6 +436,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH), "db_size": size})
             if path == "/refresh-db":
                 ensure_db(force=True)
+                with _CACHE_LOCK:
+                    _RESPONSE_CACHE.clear()
                 size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
                 return self.send_json({"status": "refreshed", "db_size": size})
             if path == "/manifest.json":
@@ -513,9 +529,21 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 year = merged.get("year", [None])[0]
                 search = merged.get("search", [None])[0]
                 skip = int(merged.get("skip", ["0"])[0])
+                cache_key = (media_type, catalog_id, genre, year, search, skip)
+                now = time.time()
+                with _CACHE_LOCK:
+                    cached = _RESPONSE_CACHE.get(cache_key)
+                    if cached and now - cached[0] < CACHE_TTL:
+                        return self.send_json(cached[1])
                 if media_type == "series":
-                    return self.send_json(query_series_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
-                return self.send_json(query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip))
+                    result = query_series_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip)
+                else:
+                    result = query_catalog(catalog_id, genre=genre, year=year, search=search, skip=skip)
+                with _CACHE_LOCK:
+                    if len(_RESPONSE_CACHE) > 256:
+                        _RESPONSE_CACHE.clear()
+                    _RESPONSE_CACHE[cache_key] = (now, result)
+                return self.send_json(result)
 
             self.send_json({"error": "Not found"}, 404)
         except Exception as e:
