@@ -189,6 +189,8 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
             if genre and genre in GENRE_NAME_TO_ID:
                 gid = str(GENRE_NAME_TO_ID[genre])
                 params["with_genres"] = f"{params['with_genres']},{gid}" if "with_genres" in params else gid
+            elif genre and str(genre).isdigit() and len(str(genre)) == 4:
+                params["primary_release_year"] = int(genre)
             if year and str(year).isdigit():
                 params["primary_release_year"] = int(year)
             for page in range(1, 6):
