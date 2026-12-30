@@ -3,6 +3,7 @@ __pycache__/
 .env
 .ott_cache_*.json
 .latest_cache_*.json
+.series_cache_*.json
 movies.db*
 __pycache__/
 .imdb_rating_cache.json

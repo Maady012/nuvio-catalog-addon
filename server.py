@@ -69,6 +69,12 @@ _LATEST_BUILD_LOCK = threading.Lock()
 _EXTID_CACHE = {}
 _EXTID_LOCK = threading.Lock()
 
+# Series row cache (longer TTL; prewarmed at boot by the refresher)
+_SERIES_CACHE = {}
+_SERIES_LOCK = threading.Lock()
+SERIES_CACHE_TTL = 1800
+SERIES_CATALOGS = ["tamil-series"]
+
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
     "Drama", "Family", "Fantasy", "Horror", "Mystery",
@@ -747,6 +753,37 @@ def _save_latest_disk(scope, ts, items):
         print(f"[!] Latest disk cache write error: {e}")
 
 
+def _series_cache_path(cid):
+    return os.path.join(BASE_DIR, f".series_cache_{cid}.json")
+
+
+def _load_series_disk(cid):
+    path = _series_cache_path(cid)
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        ts = float(data.get("ts") or os.path.getmtime(path))
+        if time.time() - ts >= SERIES_CACHE_TTL:
+            return None
+        return (ts, data.get("data"))
+    except Exception as e:
+        print(f"[!] Series disk cache read error: {e}")
+        return None
+
+
+def _save_series_disk(cid, ts, data):
+    path = _series_cache_path(cid)
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "data": data}, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[!] Series disk cache write error: {e}")
+
+
 def _rebuild_latest(scope):
     with _LATEST_BUILD_LOCK:
         now = time.time()
@@ -797,6 +834,21 @@ def _ott_refresher():
                     _rebuild_latest(scope)
             except Exception as e:
                 print(f"[!] Latest refresh failed ({scope}): {e}")
+        time.sleep(300)
+
+
+def _series_refresher():
+    """Prewarm/refresh the series row(s) in parallel with the OTT/Latest refresher so every Home row is ready right after boot."""
+    while True:
+        for cid in list(SERIES_CATALOGS):
+            try:
+                with _SERIES_LOCK:
+                    hit = _SERIES_CACHE.get(cid)
+                age = (time.time() - hit[0]) if hit else 10 ** 9
+                if age > SERIES_CACHE_TTL:
+                    query_series_catalog(cid)
+            except Exception as e:
+                print(f"[!] Series refresh failed ({cid}): {e}")
         time.sleep(300)
 
 
@@ -1082,6 +1134,18 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
     """Fetch TV series directly from TMDB /discover/tv or /search/tv."""
     if not TMDB_API_KEY:
         return {"metas": []}
+    cacheable = not (genre or year or search) and not skip
+    if cacheable:
+        now = time.time()
+        with _SERIES_LOCK:
+            hit = _SERIES_CACHE.get(catalog_id)
+        if hit and now - hit[0] < SERIES_CACHE_TTL:
+            return hit[1]
+        disk = _load_series_disk(catalog_id)
+        if disk:
+            with _SERIES_LOCK:
+                _SERIES_CACHE[catalog_id] = disk
+            return disk[1]
     page = (skip // 20) + 1
     results = []
     try:
@@ -1150,7 +1214,13 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
             "releaseInfo": (f"{rt} · {rel_year}" if rt and rel_year else (rt or rel_year)),
             "imdbRating": str(round(float(_row["imdb_rating"]), 1)) if _row.get("imdb_rating") else (str(round(r["vote_average"], 1)) if r.get("vote_average") else None),
         })
-    return {"metas": metas}
+    result = {"metas": metas}
+    if cacheable:
+        ts = time.time()
+        with _SERIES_LOCK:
+            _SERIES_CACHE[catalog_id] = (ts, result)
+        _save_series_disk(catalog_id, ts, result)
+    return result
 
 
 class CatalogHandler(BaseHTTPRequestHandler):
@@ -1357,4 +1427,6 @@ if __name__ == "__main__":
     if TMDB_API_KEY:
         threading.Thread(target=_ott_refresher, daemon=True).start()
         print("[*] OTT live refresher started")
+        threading.Thread(target=_series_refresher, daemon=True).start()
+        print("[*] Series refresher started")
     ThreadingHTTPServer(("0.0.0.0", PORT), CatalogHandler).serve_forever()
