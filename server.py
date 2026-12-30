@@ -207,6 +207,351 @@ def live_tmdb_hydrate(catalog_id, genre=None, year=None, search=None, provider=N
         conn.close()
 
 
+# ------------------- LIVE OTT CATALOGS (TMDB, cached, no SQLite) -------------------
+LIVE_OTT = {
+    "tamil-ott": {"lang": "ta", "genres": None},
+    "animated-ott-en": {"lang": "en", "genres": "16"},
+}
+OTT_CACHE_TTL = 2 * 3600
+OTT_WINDOW_DAYS = 365
+OTT_HIT_TTL = 7 * 86400
+OTT_MISS_TTL = 1 * 86400
+THEATRICAL_TO_OTT_DAYS = 45
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+UPCOMING_FILE = os.path.join(BASE_DIR, "upcoming_ott.json")
+
+_OTT_CACHE = {}
+_OTT_LOCK = threading.Lock()
+_OTT_BUILD_LOCK = threading.Lock()
+_OTT_INFO_CACHE = {}
+_OTT_INFO_LOCK = threading.Lock()
+
+
+def _ott_cache_path(scope):
+    return os.path.join(BASE_DIR, f".ott_cache_{scope}.json")
+
+
+def _pretty_date(iso):
+    from datetime import date
+    try:
+        d = date.fromisoformat(iso[:10])
+        return d.strftime("%d %b %Y").lstrip("0")
+    except Exception:
+        return iso or ""
+
+
+def _days_until(iso):
+    from datetime import date
+    try:
+        return (date.fromisoformat(iso[:10]) - date.today()).days
+    except Exception:
+        return None
+
+
+def _in_digital_info(tmdb_id, allow_provider_fallback=True):
+    """Return {'date': 'YYYY-MM-DD'|None, 'platform': str|None} for India OTT."""
+    now = time.time()
+    with _OTT_INFO_LOCK:
+        hit = _OTT_INFO_CACHE.get(tmdb_id)
+    if hit:
+        ttl = OTT_HIT_TTL if hit[1] else OTT_MISS_TTL
+        if now - hit[0] < ttl:
+            return hit[1]
+    info = None
+    try:
+        rd = tmdb_get(f"/movie/{tmdb_id}/release_dates")
+        best = None
+        for c in rd.get("results", []) or []:
+            if c.get("iso_3166_1") != "IN":
+                continue
+            for x in c.get("release_dates", []) or []:
+                if x.get("type") == 4 and x.get("release_date"):
+                    d = x["release_date"][:10]
+                    if best is None or d < best[0]:
+                        best = (d, (x.get("note") or "").strip())
+        if best:
+            info = {"date": best[0], "platform": best[1] or None}
+        if info is None and allow_provider_fallback:
+            wp = tmdb_get(f"/movie/{tmdb_id}/watch/providers")
+            names = ((wp.get("results", {}).get("IN") or {}).get("flatrate") or [])
+            if names:
+                info = {"date": None, "platform": " / ".join(n["provider_name"] for n in names[:2])}
+    except Exception as e:
+        print(f"[!] OTT info error {tmdb_id}: {e}")
+    with _OTT_INFO_LOCK:
+        _OTT_INFO_CACHE[tmdb_id] = (now, info)
+    return info
+
+
+def _discover_all(params, max_pages=6):
+    out = []
+    for page in range(1, max_pages + 1):
+        data = tmdb_get("/discover/movie", {**params, "page": page})
+        res = data.get("results", []) or []
+        if not res:
+            break
+        out.extend(res)
+        try:
+            total = int(data.get("total_pages", 1) or 1)
+        except Exception:
+            total = 1
+        if page >= total:
+            break
+    return out
+
+
+def _make_ott_item(m, info=None, expected_date=None):
+    rel = m.get("release_date") or ""
+    gids = m.get("genre_ids")
+    if gids is None:
+        gids = [g.get("id") for g in (m.get("genres") or []) if g.get("id")]
+    return {
+        "tmdb_id": int(m["id"]),
+        "imdb_id": m.get("imdb_id"),
+        "title": m.get("title") or m.get("original_title") or "",
+        "poster_path": m.get("poster_path"),
+        "backdrop_path": m.get("backdrop_path"),
+        "overview": m.get("overview") or "",
+        "theatrical_date": rel,
+        "release_year": int(rel[:4]) if len(rel) >= 4 and rel[:4].isdigit() else None,
+        "vote_average": m.get("vote_average") or 0.0,
+        "genre_ids": [g for g in (gids or []) if g],
+        "ott_date": (info or {}).get("date") or expected_date,
+        "ott_platform": (info or {}).get("platform"),
+        "expected": bool(expected_date) and not (info or {}).get("date"),
+    }
+
+
+def _load_upcoming_overrides():
+    if not os.path.exists(UPCOMING_FILE):
+        return []
+    try:
+        with open(UPCOMING_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data = data.get("items", [])
+        return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f"[!] upcoming_ott.json error: {e}")
+        return []
+
+
+def _build_ott_items(scope):
+    from datetime import date, timedelta
+    conf = LIVE_OTT[scope]
+    today = date.today()
+    params = {
+        "with_original_language": conf["lang"],
+        "with_watch_providers": ALL_OTT_IDS,
+        "with_watch_monetization_types": "flatrate",
+        "with_release_type": "4",
+        "watch_region": "IN",
+        "sort_by": "primary_release_date.desc",
+        "include_adult": "false",
+        "primary_release_date.gte": (today - timedelta(days=OTT_WINDOW_DAYS)).isoformat(),
+        "primary_release_date.lte": today.isoformat(),
+    }
+    if conf["genres"]:
+        params["with_genres"] = conf["genres"]
+    movies = _discover_all(params, max_pages=6)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _infos(ids, workers=8, **kw):
+        uniq = list(dict.fromkeys(ids))
+        if not uniq:
+            return {}
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return dict(zip(uniq, ex.map(lambda i: _in_digital_info(i, **kw), uniq)))
+
+    infos = _infos([int(m["id"]) for m in movies])
+
+    items = {}
+    for m in movies:
+        mid = int(m["id"])
+        items[mid] = _make_ott_item(m, info=infos.get(mid))
+
+    # Films in theatres (last 60 days) with no OTT info yet -> estimated OTT date
+    est_params = {k: v for k, v in params.items() if k not in ("with_watch_providers", "with_watch_monetization_types")}
+    est_params["with_release_type"] = "3"
+    est_params["sort_by"] = "popularity.desc"
+    est_params["primary_release_date.gte"] = (today - timedelta(days=60)).isoformat()
+    est_movies = [m for m in _discover_all(est_params, max_pages=2)[:20] if int(m["id"]) not in items]
+    est_infos = _infos([int(m["id"]) for m in est_movies], allow_provider_fallback=False)
+    for m in est_movies:
+        mid = int(m["id"])
+        info = est_infos.get(mid)
+        if info and (info.get("date") or info.get("platform")):
+            continue
+        rel = m.get("release_date") or ""
+        try:
+            base = date.fromisoformat(rel[:10])
+        except Exception:
+            continue
+        est = base + timedelta(days=THEATRICAL_TO_OTT_DAYS)
+        if est < today:
+            continue
+        items[mid] = _make_ott_item(m, expected_date=est.isoformat())
+
+    # Manual overrides / exact dates: upcoming_ott.json
+    for e in _load_upcoming_overrides():
+        cat = e.get("catalog") or e.get("scope")
+        if cat and cat != scope:
+            continue
+        eid = e.get("tmdb_id") or e.get("id")
+        if not eid:
+            continue
+        try:
+            eid = int(str(eid).replace("tmdb:", ""))
+        except Exception:
+            continue
+        d = e.get("ott_date")
+        plat = e.get("platform")
+        if eid in items:
+            if d:
+                items[eid]["ott_date"] = d
+                items[eid]["expected"] = False
+            if plat:
+                items[eid]["ott_platform"] = plat
+            continue
+        try:
+            det = tmdb_get(f"/movie/{eid}")
+        except Exception:
+            continue
+        items[eid] = _make_ott_item(det, info={"date": d, "platform": plat})
+
+    today_iso = today.isoformat()
+    upcoming = sorted(
+        [i for i in items.values() if i.get("ott_date") and i["ott_date"] >= today_iso],
+        key=lambda x: x["ott_date"],
+    )
+    rest = [i for i in items.values() if not (i.get("ott_date") and i["ott_date"] >= today_iso)]
+    rest.sort(key=lambda x: x.get("ott_date") or "", reverse=True)
+    return upcoming + rest
+
+
+def _load_ott_disk(scope):
+    path = _ott_cache_path(scope)
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items") or []
+        if not items:
+            return None
+        ts = float(data.get("ts") or os.path.getmtime(path))
+        return (ts, items)
+    except Exception as e:
+        print(f"[!] OTT disk cache read error: {e}")
+        return None
+
+
+def _save_ott_disk(scope, ts, items):
+    path = _ott_cache_path(scope)
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "items": items}, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[!] OTT disk cache write error: {e}")
+
+
+def _rebuild_ott(scope):
+    with _OTT_BUILD_LOCK:
+        now = time.time()
+        with _OTT_LOCK:
+            hit = _OTT_CACHE.get(scope)
+        if hit and now - hit[0] < OTT_CACHE_TTL:
+            return hit[1]
+        items = _build_ott_items(scope)
+        ts = time.time()
+        with _OTT_LOCK:
+            _OTT_CACHE[scope] = (ts, items)
+        _save_ott_disk(scope, ts, items)
+        print(f"[+] OTT cache rebuilt: {scope} ({len(items)} items)")
+        return items
+
+
+def get_ott_items(scope):
+    now = time.time()
+    with _OTT_LOCK:
+        hit = _OTT_CACHE.get(scope)
+    if hit and hit[1]:
+        return hit[1]
+    disk = _load_ott_disk(scope)
+    if disk:
+        with _OTT_LOCK:
+            _OTT_CACHE.setdefault(scope, disk)
+        return disk[1]
+    return _rebuild_ott(scope)
+
+
+def _ott_refresher():
+    while True:
+        for scope in list(LIVE_OTT):
+            try:
+                with _OTT_LOCK:
+                    hit = _OTT_CACHE.get(scope)
+                age = (time.time() - hit[0]) if hit else 10 ** 9
+                if age > OTT_CACHE_TTL:
+                    _rebuild_ott(scope)
+            except Exception as e:
+                print(f"[!] OTT refresh failed ({scope}): {e}")
+        time.sleep(300)
+
+
+def _shape_ott_meta(it):
+    d = it.get("ott_date")
+    plat = it.get("ott_platform") or ""
+    n = _days_until(d) if d else None
+    est = bool(it.get("expected"))
+    if n is not None and n > 0:
+        tag = ("⏳ " + ("Expected " if est else "") + f"OTT in {n} day{'s' if n != 1 else ''} ({_pretty_date(d)})")
+        info = ("~" if est else "") + f"in {n}d" + (" est." if est else "") + (f" · {plat}" if plat else "")
+    elif n == 0:
+        tag = f"🔥 OTT today ({_pretty_date(d)})"
+        info = "OTT today" + (f" · {plat}" if plat else "")
+    elif n is not None:
+        tag = "✅ Streaming" + (f" on {plat}" if plat else "") + f" · {abs(n)}d ago ({_pretty_date(d)})"
+        info = (f"{plat} · " if plat else "") + _pretty_date(d)
+    else:
+        tag = "✅ Streaming now" + (f" on {plat}" if plat else "")
+        info = plat or "OTT"
+    desc = tag + (("\n\n" + it["overview"]) if it.get("overview") else "")
+    return {
+        "id": it["imdb_id"] if it.get("imdb_id") else f"tmdb:{it['tmdb_id']}",
+        "type": "movie",
+        "name": it["title"],
+        "poster": f"{TMDB_IMG}/w500{it['poster_path']}" if it.get("poster_path") else None,
+        "background": f"{TMDB_IMG}/w1280{it['backdrop_path']}" if it.get("backdrop_path") else None,
+        "description": desc,
+        "releaseInfo": info,
+        "imdbRating": str(round(it["vote_average"], 1)) if it.get("vote_average") else None,
+    }
+
+
+def _filter_ott_items(items, genre=None, year=None, search=None):
+    out = items
+    if genre:
+        if genre.isdigit() and len(genre) == 4:
+            out = [i for i in out if str(i.get("release_year")) == genre]
+        elif genre in GENRE_NAME_TO_ID:
+            gid = GENRE_NAME_TO_ID[genre]
+            out = [i for i in out if gid in (i.get("genre_ids") or [])]
+    if year and str(year).isdigit():
+        out = [i for i in out if str(i.get("release_year")) == str(year)]
+    if search:
+        s = search.lower()
+        out = [i for i in out if s in (i.get("title") or "").lower() or s in (i.get("overview") or "").lower()]
+    return out
+
+
+def query_ott_live(catalog_id, genre=None, year=None, search=None, skip=0):
+    items = _filter_ott_items(get_ott_items(catalog_id), genre=genre, year=year, search=search)
+    return {"metas": [_shape_ott_meta(i) for i in items[skip:skip + 100]]}
+
+
 def get_manifest():
     extra = [
         {"name": "genre", "options": GENRES + ROLE_PRESETS + YEARS, "isRequired": False},
@@ -226,6 +571,7 @@ def get_manifest():
             {"type": "movie", "id": "tamil-latest", "name": "Latest Tamil (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-best", "name": "Best Tamil (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases (TMDB)", "extra": extra},
+            {"type": "movie", "id": "animated-ott-en", "name": "Animated OTT (English)", "extra": extra},
             {"type": "movie", "id": "tamil-netflix", "name": "Tamil on Netflix (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-prime", "name": "Tamil on Prime Video (TMDB)", "extra": extra},
             {"type": "movie", "id": "tamil-hotstar", "name": "Tamil on Hotstar (TMDB)", "extra": extra},
@@ -462,6 +808,27 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 provider = qs.get("provider", [None])[0]
                 search = qs.get("search", [None])[0]
                 skip = int(qs.get("skip", ["0"])[0])
+                if catalog_id in LIVE_OTT:
+                    items = _filter_ott_items(get_ott_items(catalog_id), genre=genre, year=year, search=search)
+                    if provider:
+                        items = [i for i in items if provider.lower() in (i.get("ott_platform") or "").lower()]
+                    movies = []
+                    for i in items[skip:skip + 500]:
+                        meta = _shape_ott_meta(i)
+                        movies.append({
+                            "tmdb_id": i["tmdb_id"],
+                            "imdb_id": i.get("imdb_id"),
+                            "title": i["title"],
+                            "release_year": i.get("release_year"),
+                            "vote_average": i.get("vote_average"),
+                            "poster": meta["poster"],
+                            "backdrop": meta["background"],
+                            "overview": meta["description"],
+                            "genres": [GENRE_ID_TO_NAME[g] for g in (i.get("genre_ids") or []) if g in GENRE_ID_TO_NAME],
+                            "actors": [],
+                            "providers": [p.strip() for p in (i.get("ott_platform") or "").split("/") if p.strip()],
+                        })
+                    return self.send_json({"movies": movies})
                 conn = get_conn()
                 where, params = [], []
                 if catalog_id.startswith("tamil"):
@@ -531,6 +898,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 year = merged.get("year", [None])[0]
                 search = merged.get("search", [None])[0]
                 skip = int(merged.get("skip", ["0"])[0])
+                if media_type == "movie" and catalog_id in LIVE_OTT:
+                    return self.send_json(query_ott_live(catalog_id, genre=genre, year=year, search=search, skip=skip))
                 cache_key = (media_type, catalog_id, genre, year, search, skip)
                 now = time.time()
                 with _CACHE_LOCK:
@@ -554,4 +923,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"[*] Starting Nuvio Catalog Addon on http://0.0.0.0:{PORT}")
+    if TMDB_API_KEY:
+        threading.Thread(target=_ott_refresher, daemon=True).start()
+        print("[*] OTT live refresher started")
     ThreadingHTTPServer(("0.0.0.0", PORT), CatalogHandler).serve_forever()
