@@ -52,6 +52,20 @@ PLATFORM_ALIASES = {
 PLATFORMS_TAMIL = ["Netflix", "Prime Video", "JioHotstar", "Sun NXT", "Aha", "ZEE5", "SonyLIV"]
 PLATFORMS_ANIM = ["Netflix", "Prime Video", "JioHotstar", "Apple TV+"]
 
+PLATFORM_PROVIDER_IDS = {
+    "Netflix": "8",
+    "Prime Video": "119",
+    "JioHotstar": "2336",
+    "Sun NXT": "309",
+    "Aha": "532",
+    "ZEE5": "232",
+    "SonyLIV": "237",
+    "Apple TV+": "350",
+}
+_PLAT_CACHE = {}
+_PLAT_LOCK = threading.Lock()
+PLAT_CACHE_TTL = 6 * 3600
+
 # Live "latest" rows (short TTL so data stays fresh)
 LATEST_LIVE = {
     "tamil-latest": {"lang": "ta"},
@@ -868,7 +882,8 @@ def _shape_ott_meta(it):
         info = (f"{plat} · " if plat else "") + _pretty_date(d)
     else:
         tag = "✅ Streaming now" + (f" on {plat}" if plat else "")
-        info = plat or "OTT"
+        yr = it.get("release_year")
+        info = ((plat + (f" · {yr}" if yr else "")) if plat else "OTT")
     rt = _rating_tag(it.get("vote_average"), it.get("vote_count"))
     info = f"{rt} · {info}" if rt else info
     desc = tag + (("\n\n" + it["overview"]) if it.get("overview") else "")
@@ -998,7 +1013,87 @@ def _filter_ott_items(items, genre=None, year=None, search=None):
     return out
 
 
+def _query_ott_platform(catalog_id, platform, year=None, skip=0):
+    conf = LIVE_OTT.get(catalog_id)
+    if not conf or platform not in PLATFORM_PROVIDER_IDS:
+        return None
+    provider_id = PLATFORM_PROVIDER_IDS[platform]
+    from datetime import date
+    today = date.today().isoformat()
+    params = {
+        "with_original_language": conf["lang"],
+        "with_watch_providers": provider_id,
+        "with_watch_monetization_types": "flatrate",
+        "watch_region": "IN",
+        "sort_by": "primary_release_date.desc",
+        "include_adult": "false",
+        "primary_release_date.lte": today,
+    }
+    if conf.get("genres"):
+        params["with_genres"] = conf["genres"]
+    if year and str(year).isdigit():
+        params["primary_release_date.gte"] = f"{year}-01-01"
+        params["primary_release_date.lte"] = f"{year}-12-31"
+
+    now = time.time()
+    first_page = skip // 20 + 1
+    offset = skip % 20
+    pages = list(range(first_page, first_page + 5))  # up to ~100 items
+
+    cached = {}
+    missing = []
+    with _PLAT_LOCK:
+        for p in pages:
+            key = (catalog_id, platform, p, str(year or ""))
+            hit = _PLAT_CACHE.get(key)
+            if hit and now - hit.get("ts", 0) < PLAT_CACHE_TTL:
+                cached[p] = (hit.get("results", []), int(hit.get("total_pages", 1)))
+            else:
+                missing.append(p)
+
+    def _fetch(p):
+        try:
+            data = tmdb_get("/discover/movie", {**params, "page": p})
+        except Exception:
+            return p, [], 1
+        res = data.get("results", []) or []
+        try:
+            total = int(data.get("total_pages", 1) or 1)
+        except Exception:
+            total = 1
+        return p, res, total
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        for p, res, total in ex.map(_fetch, missing):
+            if res:
+                key = (catalog_id, platform, p, str(year or ""))
+                with _PLAT_LOCK:
+                    _PLAT_CACHE[key] = {"ts": time.time(), "results": res, "total_pages": total}
+                cached[p] = (res, total)
+
+    ordered = []
+    for p in pages:
+        if p not in cached:
+            break
+        res, total = cached[p]
+        if not res:
+            break
+        ordered.extend(res)
+        if p >= total:
+            break
+
+    picked = ordered[offset: offset + 100]
+    metas = [_shape_ott_meta(_make_ott_item(m, info={"platform": platform})) for m in picked]
+    return {"metas": metas}
+
+
 def query_ott_live(catalog_id, genre=None, year=None, search=None, skip=0):
+    if genre in PLATFORM_PROVIDER_IDS and not search:
+        res = _query_ott_platform(catalog_id, genre, year=year, skip=skip)
+        if res is not None:
+            return res
     items = _filter_ott_items(get_ott_items(catalog_id), genre=genre, year=year, search=search)
     return {"metas": [_shape_ott_meta(i) for i in items[skip:skip + 100]]}
 
