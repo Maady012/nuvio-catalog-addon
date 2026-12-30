@@ -330,6 +330,16 @@ def _discover_all(params, max_pages=6):
     return out
 
 
+def _rating_tag(vote_average, vote_count):
+    """'★ 8.2' when there are >=3 votes, else ''."""
+    try:
+        if not vote_average or int(vote_count or 0) < 3:
+            return ""
+        return "★ " + str(round(float(vote_average), 1))
+    except Exception:
+        return ""
+
+
 def _make_ott_item(m, info=None, expected_date=None):
     rel = m.get("release_date") or ""
     gids = m.get("genre_ids")
@@ -345,6 +355,7 @@ def _make_ott_item(m, info=None, expected_date=None):
         "theatrical_date": rel,
         "release_year": int(rel[:4]) if len(rel) >= 4 and rel[:4].isdigit() else None,
         "vote_average": m.get("vote_average") or 0.0,
+        "vote_count": int(m.get("vote_count") or 0),
         "genre_ids": [g for g in (gids or []) if g],
         "ott_date": (info or {}).get("date") or expected_date,
         "ott_platform": (info or {}).get("platform"),
@@ -619,6 +630,8 @@ def _shape_ott_meta(it):
     else:
         tag = "✅ Streaming now" + (f" on {plat}" if plat else "")
         info = plat or "OTT"
+    rt = _rating_tag(it.get("vote_average"), it.get("vote_count"))
+    info = f"{rt} · {info}" if rt else info
     desc = tag + (("\n\n" + it["overview"]) if it.get("overview") else "")
     return {
         "id": it["imdb_id"] if it.get("imdb_id") else f"tmdb:{it['tmdb_id']}",
@@ -704,7 +717,12 @@ def _shape_latest_meta(item):
         "poster": f"{TMDB_IMG}/w500{item['poster_path']}" if item.get("poster_path") else None,
         "background": f"{TMDB_IMG}/w1280{item['backdrop_path']}" if item.get("backdrop_path") else None,
         "description": item.get("overview") or "",
-        "releaseInfo": str(item["release_year"]) if item.get("release_year") else "",
+        "releaseInfo": (
+            (lambda year, rt: f"{rt} · {year}" if rt and year else (rt or year))(
+                str(item["release_year"]) if item.get("release_year") else "",
+                _rating_tag(item.get("vote_average"), item.get("vote_count")),
+            )
+        ),
         "imdbRating": str(round(item["vote_average"], 1)) if item.get("vote_average") else None,
     }
 
@@ -932,6 +950,7 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
     for r in results:
         first_air = r.get("first_air_date") or ""
         rel_year = first_air[:4] if len(first_air) >= 4 else ""
+        rt = _rating_tag(r.get("vote_average"), r.get("vote_count"))
         metas.append({
             "id": _imdb_map.get(int(r["id"])) or f"tmdb:{r['id']}",
             "type": "series",
@@ -939,7 +958,7 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
             "poster": f"{TMDB_IMG}/w500{r['poster_path']}" if r.get("poster_path") else None,
             "background": f"{TMDB_IMG}/w1280{r['backdrop_path']}" if r.get("backdrop_path") else None,
             "description": r.get("overview") or "",
-            "releaseInfo": rel_year,
+            "releaseInfo": (f"{rt} · {rel_year}" if rt and rel_year else (rt or rel_year)),
             "imdbRating": str(round(r["vote_average"], 1)) if r.get("vote_average") else None,
         })
     return {"metas": metas}
