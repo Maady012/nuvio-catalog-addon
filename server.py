@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import gzip
 import time
@@ -256,6 +257,13 @@ _OTT_BUILD_LOCK = threading.Lock()
 _OTT_INFO_CACHE = {}
 _OTT_INFO_LOCK = threading.Lock()
 
+IMDB_CACHE_FILE = os.path.join(BASE_DIR, ".imdb_rating_cache.json")
+_IMDB_CACHE = {}
+_IMDB_LOCK = threading.Lock()
+_IMDB_LOADED = False
+IMDB_TTL = 7 * 86400
+IMDB_MISS_TTL = 86400
+
 
 def _ott_cache_path(scope):
     return os.path.join(BASE_DIR, f".ott_cache_{scope}.json")
@@ -338,6 +346,185 @@ def _rating_tag(vote_average, vote_count):
         return "★ " + str(round(float(vote_average), 1))
     except Exception:
         return ""
+
+
+def _imdb_cache_load():
+    global _IMDB_CACHE, _IMDB_LOADED
+    if _IMDB_LOADED:
+        return
+    _IMDB_LOADED = True
+    try:
+        with open(IMDB_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            _IMDB_CACHE = data
+    except Exception:
+        pass
+
+
+def _imdb_cache_save():
+    try:
+        tmp = IMDB_CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_IMDB_CACHE, f, separators=(",", ":"))
+        os.replace(tmp, IMDB_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _cinemeta_get(url):
+    """Returns (ok, data). ok=False means network/HTTP error after retries (do NOT cache as 'no rating'); data=None means 404/not found."""
+    import urllib.request, urllib.error
+    for attempt in range(3):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return True, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return True, None
+            time.sleep(1.5 * (attempt + 1))
+        except Exception:
+            time.sleep(1.5 * (attempt + 1))
+    return False, None
+
+
+def _imdb_rating_fetch(imdb_id, kind):
+    """Returns (ok, rating_or_None). Cinemeta sometimes returns an empty shell ({}) under load -> retry, never cache as 'no rating'."""
+    url = f"https://v3-cinemeta.strem.io/meta/{kind}/{imdb_id}.json"
+    for attempt in range(3):
+        ok, data = _cinemeta_get(url)
+        if ok and isinstance(data, dict):
+            meta = data.get("meta")
+            if isinstance(meta, dict) and meta.get("name"):
+                try:
+                    v = meta.get("imdbRating")
+                    if v is None:
+                        return True, None
+                    return True, float(v)
+                except Exception:
+                    return True, None
+        time.sleep(1.5 * (attempt + 1))
+    return False, None
+
+
+def _norm(s):
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
+def _first4(s):
+    s = s or ""
+    for i in range(len(s) - 3):
+        if s[i:i + 4].isdigit():
+            return s[i:i + 4]
+    return ""
+
+
+def _cinemeta_match(item, title, year):
+    if _norm(item.get("name")) != _norm(title):
+        return None
+    iy = _first4(item.get("year") or item.get("releaseInfo") or "")
+    if not iy:
+        return item.get("imdb_id") if not year else None
+    if year and iy != year:
+        return None
+    return item.get("imdb_id")
+
+
+def _imdb_id_search(title, year, kind):
+    """Returns (ok, imdb_id_or_None). Retries empty-shell responses."""
+    url = "https://v3-cinemeta.strem.io/catalog/%s/top/search=%s.json" % (
+        kind, urllib.parse.quote(title or ""))
+    for attempt in range(3):
+        ok, data = _cinemeta_get(url)
+        if ok and isinstance(data, dict) and "metas" in data:
+            for it in (data.get("metas") or []):
+                mid = _cinemeta_match(it, title, year)
+                if mid:
+                    return True, mid
+            return True, None
+        time.sleep(1.5 * (attempt + 1))
+    return False, None
+
+
+def _attach_imdb_ratings(items, kind):
+    """Enrich items in place with imdb_rating via Cinemeta (memory + disk cache, 7d/1d TTL)."""
+    try:
+        _imdb_cache_load()
+        now = time.time()
+        from concurrent.futures import ThreadPoolExecutor
+
+        def ttl_for(v):
+            return IMDB_TTL if v else IMDB_MISS_TTL
+
+        # Phase A: resolve missing imdb_ids via Cinemeta search (max 5 workers)
+        to_search = []
+        for it in items:
+            if it.get("imdb_id"):
+                continue
+            key = "s|%s|%s|%s" % (kind, _norm(it.get("title")), it.get("year") or "")
+            hit = _IMDB_CACHE.get(key)
+            if hit and now - float(hit.get("ts", 0)) < ttl_for(hit.get("v")):
+                if hit.get("v"):
+                    it["imdb_id"] = hit["v"]
+            else:
+                to_search.append((it, key))
+
+        def _do_search(pair):
+            it, key = pair
+            ok, mid = _imdb_id_search(it.get("title") or "", it.get("year") or "", kind)
+            return key, mid, it, ok
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            for key, mid, it, ok in ex.map(_do_search, to_search):
+                if ok:
+                    _IMDB_CACHE[key] = {"ts": now, "v": mid}
+                    if mid:
+                        it["imdb_id"] = mid
+
+        # Phase B: fetch ratings for items that now have an imdb_id (max 3 workers; Cinemeta 403s above ~3 parallel)
+        to_rate = []
+        for it in items:
+            mid = it.get("imdb_id")
+            if not mid:
+                continue
+            key = "r|%s|%s" % (kind, mid)
+            hit = _IMDB_CACHE.get(key)
+            if hit and now - float(hit.get("ts", 0)) < ttl_for(hit.get("v")):
+                continue
+            to_rate.append((it, key, mid))
+
+        def _do_rate(pair):
+            it, key, mid = pair
+            ok, v = _imdb_rating_fetch(mid, kind)
+            return key, v, ok
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            for key, v, ok in ex.map(_do_rate, to_rate):
+                if ok:
+                    _IMDB_CACHE[key] = {"ts": now, "v": v}
+
+        for it in items:
+            mid = it.get("imdb_id")
+            it["imdb_rating"] = None
+            if mid:
+                hit = _IMDB_CACHE.get("r|%s|%s" % (kind, mid))
+                if hit:
+                    it["imdb_rating"] = hit.get("v")
+
+        _imdb_cache_save()
+    except Exception as e:
+        print(f"[!] attach_imdb_ratings error: {e}")
+
+
+def _item_rating_tag(it):
+    """'★ 9.2' from imdb_rating when present, else TMDB _rating_tag fallback."""
+    try:
+        if it.get("imdb_rating"):
+            return "★ " + str(round(float(it["imdb_rating"]), 1))
+    except Exception:
+        pass
+    return _rating_tag(it.get("vote_average"), it.get("vote_count"))
 
 
 def _make_ott_item(m, info=None, expected_date=None):
@@ -705,6 +892,7 @@ def _build_latest_items(scope):
         it = _make_ott_item(m, info=None)
         it["imdb_id"] = _imap.get(int(m["id"])) or it.get("imdb_id")
         items.append(it)
+    _attach_imdb_ratings(items, kind="movie")
     items.sort(key=lambda x: x.get("theatrical_date") or "", reverse=True)
     return items
 
@@ -717,13 +905,11 @@ def _shape_latest_meta(item):
         "poster": f"{TMDB_IMG}/w500{item['poster_path']}" if item.get("poster_path") else None,
         "background": f"{TMDB_IMG}/w1280{item['backdrop_path']}" if item.get("backdrop_path") else None,
         "description": item.get("overview") or "",
-        "releaseInfo": (
-            (lambda year, rt: f"{rt} · {year}" if rt and year else (rt or year))(
-                str(item["release_year"]) if item.get("release_year") else "",
-                _rating_tag(item.get("vote_average"), item.get("vote_count")),
-            )
+        "releaseInfo": (lambda rt, year: f"{rt} · {year}" if rt and year else (rt or year))(
+            _item_rating_tag(item),
+            str(item["release_year"]) if item.get("release_year") else "",
         ),
-        "imdbRating": str(round(item["vote_average"], 1)) if item.get("vote_average") else None,
+        "imdbRating": str(round(float(item["imdb_rating"]), 1)) if item.get("imdb_rating") else (str(round(item["vote_average"], 1)) if item.get("vote_average") else None),
     }
 
 
@@ -946,20 +1132,23 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
         with _TPE(max_workers=12) as _ex:
             _imdb_map = dict(zip(_sid, _ex.map(lambda x: _resolve_imdb_id(x, kind="tv"), _sid)))
 
+    _srows = [{"imdb_id": _imdb_map.get(int(r["id"])), "title": r.get("name") or r.get("original_name") or "", "year": (r.get("first_air_date") or "")[:4]} for r in results]
+    _attach_imdb_ratings(_srows, kind="series")
+
     metas = []
-    for r in results:
+    for r, _row in zip(results, _srows):
         first_air = r.get("first_air_date") or ""
         rel_year = first_air[:4] if len(first_air) >= 4 else ""
-        rt = _rating_tag(r.get("vote_average"), r.get("vote_count"))
+        rt = _item_rating_tag({"imdb_rating": _row.get("imdb_rating"), "vote_average": r.get("vote_average"), "vote_count": r.get("vote_count")})
         metas.append({
-            "id": _imdb_map.get(int(r["id"])) or f"tmdb:{r['id']}",
+            "id": _row.get("imdb_id") or f"tmdb:{r['id']}",
             "type": "series",
             "name": r.get("name") or r.get("original_name") or "Unknown",
             "poster": f"{TMDB_IMG}/w500{r['poster_path']}" if r.get("poster_path") else None,
             "background": f"{TMDB_IMG}/w1280{r['backdrop_path']}" if r.get("backdrop_path") else None,
             "description": r.get("overview") or "",
             "releaseInfo": (f"{rt} · {rel_year}" if rt and rel_year else (rt or rel_year)),
-            "imdbRating": str(round(r["vote_average"], 1)) if r.get("vote_average") else None,
+            "imdbRating": str(round(float(_row["imdb_rating"]), 1)) if _row.get("imdb_rating") else (str(round(r["vote_average"], 1)) if r.get("vote_average") else None),
         })
     return {"metas": metas}
 

@@ -5,3 +5,4 @@ __pycache__/
 .latest_cache_*.json
 movies.db*
 __pycache__/
+.imdb_rating_cache.json
