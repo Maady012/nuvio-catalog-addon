@@ -38,6 +38,36 @@ OTT_PROVIDERS = {
 }
 ALL_OTT_IDS = "8|119|2336|309|532|232|237|350"
 
+PLATFORM_ALIASES = {
+    "Netflix": ["netflix"],
+    "Prime Video": ["prime video", "amazon", "prime"],
+    "JioHotstar": ["jiohotstar", "hotstar", "disney"],
+    "Sun NXT": ["sun nxt", "sunnxt"],
+    "Aha": ["aha"],
+    "ZEE5": ["zee5", "zee"],
+    "SonyLIV": ["sonyliv", "sony"],
+    "Apple TV+": ["apple tv", "appletv"],
+}
+PLATFORMS_TAMIL = ["Netflix", "Prime Video", "JioHotstar", "Sun NXT", "Aha", "ZEE5", "SonyLIV"]
+PLATFORMS_ANIM = ["Netflix", "Prime Video", "JioHotstar", "Apple TV+"]
+
+# Live "latest" rows (short TTL so data stays fresh)
+LATEST_LIVE = {
+    "tamil-latest": {"lang": "ta"},
+    "animated-latest": {"lang": "en", "genres": "16"},
+    "hollywood-latest": {"lang": "en", "exclude": "16"},
+}
+LATEST_CACHE_TTL = 1800
+LATEST_WINDOW_DAYS = 120
+LATEST_MAX_PAGES = 3
+_EXTID_TTL = 24 * 3600
+
+_LATEST_CACHE = {}
+_LATEST_LOCK = threading.Lock()
+_LATEST_BUILD_LOCK = threading.Lock()
+_EXTID_CACHE = {}
+_EXTID_LOCK = threading.Lock()
+
 GENRES = [
     "Action", "Adventure", "Animation", "Comedy", "Crime",
     "Drama", "Family", "Fantasy", "Horror", "Mystery",
@@ -487,6 +517,68 @@ def get_ott_items(scope):
     return _rebuild_ott(scope)
 
 
+def _latest_cache_path(scope):
+    return os.path.join(BASE_DIR, f".latest_cache_{scope}.json")
+
+
+def _load_latest_disk(scope):
+    path = _latest_cache_path(scope)
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items") or []
+        if not items:
+            return None
+        ts = float(data.get("ts") or os.path.getmtime(path))
+        return (ts, items)
+    except Exception as e:
+        print(f"[!] Latest disk cache read error: {e}")
+        return None
+
+
+def _save_latest_disk(scope, ts, items):
+    path = _latest_cache_path(scope)
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "items": items}, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[!] Latest disk cache write error: {e}")
+
+
+def _rebuild_latest(scope):
+    with _LATEST_BUILD_LOCK:
+        now = time.time()
+        with _LATEST_LOCK:
+            hit = _LATEST_CACHE.get(scope)
+        if hit and now - hit[0] < LATEST_CACHE_TTL:
+            return hit[1]
+        items = _build_latest_items(scope)
+        ts = time.time()
+        with _LATEST_LOCK:
+            _LATEST_CACHE[scope] = (ts, items)
+        _save_latest_disk(scope, ts, items)
+        print(f"[+] Latest cache rebuilt: {scope} ({len(items)} items)")
+        return items
+
+
+def get_latest_items(scope):
+    now = time.time()
+    with _LATEST_LOCK:
+        hit = _LATEST_CACHE.get(scope)
+    if hit and hit[1]:
+        return hit[1]
+    disk = _load_latest_disk(scope)
+    if disk:
+        with _LATEST_LOCK:
+            _LATEST_CACHE.setdefault(scope, disk)
+        return disk[1]
+    return _rebuild_latest(scope)
+
+
 def _ott_refresher():
     while True:
         for scope in list(LIVE_OTT):
@@ -498,6 +590,15 @@ def _ott_refresher():
                     _rebuild_ott(scope)
             except Exception as e:
                 print(f"[!] OTT refresh failed ({scope}): {e}")
+        for scope in list(LATEST_LIVE):
+            try:
+                with _LATEST_LOCK:
+                    hit = _LATEST_CACHE.get(scope)
+                age = (time.time() - hit[0]) if hit else 10 ** 9
+                if age > LATEST_CACHE_TTL:
+                    _rebuild_latest(scope)
+            except Exception as e:
+                print(f"[!] Latest refresh failed ({scope}): {e}")
         time.sleep(300)
 
 
@@ -531,9 +632,103 @@ def _shape_ott_meta(it):
     }
 
 
+def _resolve_imdb_id(tmdb_id, kind="movie"):
+    """IMDb id for a TMDB id: SQLite movies table first, then TMDB external_ids (24h TTL cache)."""
+    now = time.time()
+    key = (kind, int(tmdb_id))
+    with _EXTID_LOCK:
+        hit = _EXTID_CACHE.get(key)
+    if hit and now - hit[0] < _EXTID_TTL:
+        return hit[1]
+    imdb = None
+    if kind == "movie":
+        # NOTE: the movies table only holds movie TMDB ids; TV ids are a separate
+        # namespace and would map to the wrong title, so never use it for kind="tv".
+        try:
+            conn = get_conn()
+            try:
+                row = conn.execute("SELECT imdb_id FROM movies WHERE tmdb_id = ?", (int(tmdb_id),)).fetchone()
+            finally:
+                conn.close()
+            if row and row["imdb_id"]:
+                imdb = row["imdb_id"]
+        except Exception:
+            pass
+    if not imdb and TMDB_API_KEY:
+        try:
+            data = tmdb_get(f"/{kind}/{int(tmdb_id)}/external_ids")
+            imdb = data.get("imdb_id") or None
+        except Exception as e:
+            print(f"[!] external_ids error {kind}/{tmdb_id}: {e}")
+    with _EXTID_LOCK:
+        _EXTID_CACHE[key] = (now, imdb)
+    return imdb
+
+
+def _build_latest_items(scope):
+    from datetime import date, timedelta
+    conf = LATEST_LIVE[scope]
+    today = date.today()
+    params = {
+        "with_original_language": conf["lang"],
+        "sort_by": "primary_release_date.desc",
+        "include_adult": "false",
+        "primary_release_date.gte": (today - timedelta(days=LATEST_WINDOW_DAYS)).isoformat(),
+        "primary_release_date.lte": today.isoformat(),
+    }
+    if conf.get("genres"):
+        params["with_genres"] = conf["genres"]
+    if conf.get("exclude"):
+        params["without_genres"] = conf["exclude"]
+    movies = _discover_all(params, max_pages=LATEST_MAX_PAGES)
+    _mids = list(dict.fromkeys(int(m["id"]) for m in movies))
+    _imap = {}
+    if _mids:
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        with _TPE(max_workers=12) as _ex:
+            _imap = dict(zip(_mids, _ex.map(_resolve_imdb_id, _mids)))
+    items = []
+    for m in movies:
+        it = _make_ott_item(m, info=None)
+        it["imdb_id"] = _imap.get(int(m["id"])) or it.get("imdb_id")
+        items.append(it)
+    items.sort(key=lambda x: x.get("theatrical_date") or "", reverse=True)
+    return items
+
+
+def _shape_latest_meta(item):
+    return {
+        "id": item.get("imdb_id") or f"tmdb:{item['tmdb_id']}",
+        "type": "movie",
+        "name": item["title"],
+        "poster": f"{TMDB_IMG}/w500{item['poster_path']}" if item.get("poster_path") else None,
+        "background": f"{TMDB_IMG}/w1280{item['backdrop_path']}" if item.get("backdrop_path") else None,
+        "description": item.get("overview") or "",
+        "releaseInfo": str(item["release_year"]) if item.get("release_year") else "",
+        "imdbRating": str(round(item["vote_average"], 1)) if item.get("vote_average") else None,
+    }
+
+
+def query_latest_live(catalog_id, genre=None, year=None, search=None, skip=0):
+    items = get_latest_items(catalog_id)
+    out = items
+    if genre and genre in GENRE_NAME_TO_ID:
+        gid = GENRE_NAME_TO_ID[genre]
+        out = [i for i in out if gid in (i.get("genre_ids") or [])]
+    if year and str(year).isdigit():
+        out = [i for i in out if str(i.get("release_year")) == str(year)]
+    if search:
+        s = search.lower()
+        out = [i for i in out if s in (i.get("title") or "").lower() or s in (i.get("overview") or "").lower()]
+    return {"metas": [_shape_latest_meta(i) for i in out[skip:skip + 100]]}
+
+
 def _filter_ott_items(items, genre=None, year=None, search=None):
     out = items
-    if genre:
+    if genre and genre in PLATFORM_ALIASES:
+        aliases = [a.lower() for a in PLATFORM_ALIASES[genre]]
+        out = [i for i in out if any(a in (i.get("ott_platform") or "").lower() for a in aliases)]
+    elif genre:
         if genre.isdigit() and len(genre) == 4:
             out = [i for i in out if str(i.get("release_year")) == genre]
         elif genre in GENRE_NAME_TO_ID:
@@ -552,50 +747,43 @@ def query_ott_live(catalog_id, genre=None, year=None, search=None, skip=0):
     return {"metas": [_shape_ott_meta(i) for i in items[skip:skip + 100]]}
 
 
+extra_default = [
+    {"name": "genre", "options": GENRES + ROLE_PRESETS + YEARS, "isRequired": False},
+    {"name": "search", "isRequired": False},
+    {"name": "skip", "isRequired": False},
+]
+extra_ott_tamil = [
+    {"name": "genre", "options": PLATFORMS_TAMIL + GENRES + YEARS, "isRequired": False},
+    {"name": "search", "isRequired": False},
+    {"name": "skip", "isRequired": False},
+]
+extra_ott_anim = [
+    {"name": "genre", "options": PLATFORMS_ANIM + GENRES + YEARS, "isRequired": False},
+    {"name": "search", "isRequired": False},
+    {"name": "skip", "isRequired": False},
+]
+extra_series = [
+    {"name": "genre", "options": GENRES + YEARS, "isRequired": False},
+    {"name": "search", "isRequired": False},
+    {"name": "skip", "isRequired": False},
+]
+
+
 def get_manifest():
-    extra = [
-        {"name": "genre", "options": GENRES + ROLE_PRESETS + YEARS, "isRequired": False},
-        {"name": "search", "isRequired": False},
-        {"name": "skip", "isRequired": False},
-    ]
     return {
         "id": "org.nuvio.curatedcatalog",
-        "version": "1.1.0",
+        "version": "2.0.0",
         "name": "Nuvio Curated Catalogs",
         "description": "Tamil, Hollywood, Animated & OTT Movies/Series (TMDB + IMDb IDs)",
         "resources": ["catalog"],
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:"],
         "catalogs": [
-            {"type": "movie", "id": "tamil-movies", "name": "Tamil Movies (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-latest", "name": "Latest Tamil (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-best", "name": "Best Tamil (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases (TMDB)", "extra": extra},
-            {"type": "movie", "id": "animated-ott-en", "name": "Animated OTT (English)", "extra": extra},
-            {"type": "movie", "id": "tamil-netflix", "name": "Tamil on Netflix (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-prime", "name": "Tamil on Prime Video (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-hotstar", "name": "Tamil on Hotstar (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-sunnxt", "name": "Tamil on Sun NXT (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-aha", "name": "Tamil on Aha (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-zee5", "name": "Tamil on Zee5 (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-sonyliv", "name": "Tamil on SonyLIV (TMDB)", "extra": extra},
-            {"type": "movie", "id": "tamil-jiocinema", "name": "Tamil on JioCinema (TMDB)", "extra": extra},
-            {"type": "series", "id": "tamil-series", "name": "Tamil Series (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-movies", "name": "Hollywood Movies (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-latest", "name": "Latest Hollywood (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-best", "name": "Best Hollywood (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-ott", "name": "Hollywood OTT Releases (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-netflix", "name": "Hollywood on Netflix (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-prime", "name": "Hollywood on Prime Video (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-hotstar", "name": "Hollywood on Hotstar (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-zee5", "name": "Hollywood on Zee5 (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-sonyliv", "name": "Hollywood on SonyLIV (TMDB)", "extra": extra},
-            {"type": "movie", "id": "hollywood-jiocinema", "name": "Hollywood on JioCinema (TMDB)", "extra": extra},
-            {"type": "series", "id": "hollywood-series", "name": "Hollywood Series (TMDB)", "extra": extra},
-            {"type": "movie", "id": "animated-movies", "name": "Animated Movies (TMDB)", "extra": extra},
-            {"type": "movie", "id": "animated-latest", "name": "Latest Animated (TMDB)", "extra": extra},
-            {"type": "movie", "id": "animated-best", "name": "Best Animated (TMDB)", "extra": extra},
-            {"type": "series", "id": "animated-series", "name": "Animated Series (TMDB)", "extra": extra},
+            {"type": "movie", "id": "tamil-latest", "name": "Tamil Movies · Latest", "extra": extra_default},
+            {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases", "extra": extra_ott_tamil},
+            {"type": "series", "id": "tamil-series", "name": "Tamil Series · Latest", "extra": extra_series},
+            {"type": "movie", "id": "animated-latest", "name": "Animated Movies · Latest", "extra": extra_default},
+            {"type": "movie", "id": "animated-ott-en", "name": "Animated OTT Releases", "extra": extra_ott_anim},
         ],
     }
 
@@ -697,7 +885,16 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
             data = tmdb_get("/search/tv", {"query": search, "page": page, "include_adult": "false"})
             results = data.get("results", [])
         else:
-            params = {"sort_by": "popularity.desc", "include_adult": "false"}
+            latest_series = catalog_id in ("tamil-series", "hollywood-series", "animated-series")
+            params = {
+                "sort_by": "first_air_date.desc" if latest_series else "popularity.desc",
+                "include_adult": "false",
+            }
+            if latest_series:
+                from datetime import date, timedelta
+                today = date.today()
+                params["first_air_date.gte"] = (today - timedelta(days=365)).isoformat()
+                params["first_air_date.lte"] = today.isoformat()
             if catalog_id.startswith("tamil"):
                 params["with_original_language"] = "ta"
             elif catalog_id.startswith("hollywood"):
@@ -723,12 +920,20 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
     except Exception as e:
         print(f"[!] Series TMDB fetch error: {e}")
 
+    # Resolve IMDb ids in parallel (sequential TMDB lookups made this row take ~40s)
+    _sid = list(dict.fromkeys(int(r["id"]) for r in results))
+    _imdb_map = {}
+    if _sid:
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        with _TPE(max_workers=12) as _ex:
+            _imdb_map = dict(zip(_sid, _ex.map(lambda x: _resolve_imdb_id(x, kind="tv"), _sid)))
+
     metas = []
     for r in results:
         first_air = r.get("first_air_date") or ""
         rel_year = first_air[:4] if len(first_air) >= 4 else ""
         metas.append({
-            "id": f"tmdb:{r['id']}",
+            "id": _imdb_map.get(int(r["id"])) or f"tmdb:{r['id']}",
             "type": "series",
             "name": r.get("name") or r.get("original_name") or "Unknown",
             "poster": f"{TMDB_IMG}/w500{r['poster_path']}" if r.get("poster_path") else None,
@@ -790,6 +995,21 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 return self.send_json({"status": "refreshed", "db_size": size})
             if path == "/manifest.json":
                 return self.send_json(get_manifest())
+            if path == "/nuvio-collections.json":
+                col_path = os.path.join(BASE_DIR, "nuvio_collections.json")
+                if os.path.exists(col_path):
+                    with open(col_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                return self.send_json({"error": "Not found"}, 404)
             if path == "/api/people":
                 conn = get_conn()
                 rows = conn.execute("SELECT actors FROM movies WHERE actors IS NOT NULL").fetchall()
@@ -898,8 +1118,11 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 year = merged.get("year", [None])[0]
                 search = merged.get("search", [None])[0]
                 skip = int(merged.get("skip", ["0"])[0])
-                if media_type == "movie" and catalog_id in LIVE_OTT:
-                    return self.send_json(query_ott_live(catalog_id, genre=genre, year=year, search=search, skip=skip))
+                if media_type == "movie":
+                    if catalog_id in LIVE_OTT:
+                        return self.send_json(query_ott_live(catalog_id, genre=genre, year=year, search=search, skip=skip))
+                    if catalog_id in LATEST_LIVE:
+                        return self.send_json(query_latest_live(catalog_id, genre=genre, year=year, search=search, skip=skip))
                 cache_key = (media_type, catalog_id, genre, year, search, skip)
                 now = time.time()
                 with _CACHE_LOCK:

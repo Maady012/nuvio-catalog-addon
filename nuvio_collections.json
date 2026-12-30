@@ -1,0 +1,198 @@
+[
+  {
+    "id": "tamil-ott-hub",
+    "title": "Tamil OTT",
+    "backdropImageUrl": null,
+    "pinToTop": false,
+    "viewMode": "TABBED_GRID",
+    "showAllTab": true,
+    "folders": [
+      {
+        "id": "tamil-ott-netflix",
+        "title": "Netflix",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/gkBLKY6aHLKHmlyUlZW21l6hW4X.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "Netflix"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-prime-video",
+        "title": "Prime Video",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/hZcSuXWwGHuXFqlxbDa4Vg4ry3S.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "Prime Video"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-jiohotstar",
+        "title": "JioHotstar",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/lTVa4HMlQ1geqGOsbjTCTZlUHvH.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "JioHotstar"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-sun-nxt",
+        "title": "Sun NXT",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/aOdc0phvarGQPIWe9qTZgKMbuJ1.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "Sun NXT"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-aha",
+        "title": "Aha",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/lQfufiZGM4PKayHZrWDADGC1aU3.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "Aha"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-zee5",
+        "title": "ZEE5",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/pfeITyrBqroo4i1L9yuyHOuF8qJ.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "ZEE5"
+          }
+        ]
+      },
+      {
+        "id": "tamil-ott-sonyliv",
+        "title": "SonyLIV",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/tacvnnbP2lFnnHE20DfwefuVqZe.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "tamil-ott",
+            "genre": "SonyLIV"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "animated-ott-hub",
+    "title": "Animated OTT",
+    "backdropImageUrl": null,
+    "pinToTop": false,
+    "viewMode": "TABBED_GRID",
+    "showAllTab": true,
+    "folders": [
+      {
+        "id": "animated-ott-en-netflix",
+        "title": "Netflix",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/gkBLKY6aHLKHmlyUlZW21l6hW4X.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "animated-ott-en",
+            "genre": "Netflix"
+          }
+        ]
+      },
+      {
+        "id": "animated-ott-en-prime-video",
+        "title": "Prime Video",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/hZcSuXWwGHuXFqlxbDa4Vg4ry3S.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "animated-ott-en",
+            "genre": "Prime Video"
+          }
+        ]
+      },
+      {
+        "id": "animated-ott-en-jiohotstar",
+        "title": "JioHotstar",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/lTVa4HMlQ1geqGOsbjTCTZlUHvH.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "animated-ott-en",
+            "genre": "JioHotstar"
+          }
+        ]
+      },
+      {
+        "id": "animated-ott-en-apple-tv",
+        "title": "Apple TV+",
+        "coverImageUrl": "https://image.tmdb.org/t/p/original/aeDW7YrusPzEnc2KJIptzfdxR4F.png",
+        "tileShape": "square",
+        "hideTitle": false,
+        "sources": [
+          {
+            "provider": "addon",
+            "addonId": "org.nuvio.curatedcatalog",
+            "type": "movie",
+            "catalogId": "animated-ott-en",
+            "genre": "Apple TV+"
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -2,5 +2,6 @@
 __pycache__/
 .env
 .ott_cache_*.json
+.latest_cache_*.json
 movies.db*
 __pycache__/
