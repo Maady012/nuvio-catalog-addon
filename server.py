@@ -1524,4 +1524,11 @@ if __name__ == "__main__":
         print("[*] OTT live refresher started")
         threading.Thread(target=_series_refresher, daemon=True).start()
         print("[*] Series refresher started")
+    if PORT != 8765:
+        try:
+            _extra = ThreadingHTTPServer(("0.0.0.0", 8765), CatalogHandler)
+            threading.Thread(target=_extra.serve_forever, daemon=True).start()
+            print("[*] Also listening on 8765 (Railway domain target port)")
+        except OSError as e:
+            print(f"[!] Could not bind 8765: {e}")
     ThreadingHTTPServer(("0.0.0.0", PORT), CatalogHandler).serve_forever()
