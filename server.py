@@ -848,6 +848,15 @@ def _ott_refresher():
                     _rebuild_latest(scope)
             except Exception as e:
                 print(f"[!] Latest refresh failed ({scope}): {e}")
+        for scope in list(MUSTWATCH):
+            try:
+                with _MUSTWATCH_LOCK:
+                    hit = _MUSTWATCH_CACHE.get(scope)
+                age = (time.time() - hit[0]) if hit else 10 ** 9
+                if age > MUSTWATCH_CACHE_TTL:
+                    _rebuild_mustwatch(scope)
+            except Exception as e:
+                print(f"[!] MustWatch refresh failed ({scope}): {e}")
         time.sleep(300)
 
 
@@ -1098,6 +1107,205 @@ def query_ott_live(catalog_id, genre=None, year=None, search=None, skip=0):
     return {"metas": [_shape_ott_meta(i) for i in items[skip:skip + 100]]}
 
 
+
+# ------------------- MUST WATCH ROWS (box-office gross ranked, already on OTT) -------------------
+MUSTWATCH = {
+    "mustwatch-tamil": {"lang": "ta", "genres": None, "exclude": None},
+    "mustwatch-animated": {"lang": "en", "genres": "16", "exclude": None},
+    "mustwatch-hollywood": {"lang": "en", "genres": None, "exclude": "16"},
+}
+MUSTWATCH_WINDOW_DAYS = 180
+MUSTWATCH_CACHE_TTL = 6 * 3600
+MUSTWATCH_MAX_PAGES = 4
+MUSTWATCH_DETAIL_LIMIT = 80
+_MUSTWATCH_CACHE = {}
+_MUSTWATCH_LOCK = threading.Lock()
+_MUSTWATCH_BUILD_LOCK = threading.Lock()
+
+
+def _mustwatch_cache_path(scope):
+    return os.path.join(BASE_DIR, f".mustwatch_cache_{scope}.json")
+
+
+def _load_mustwatch_disk(scope):
+    path = _mustwatch_cache_path(scope)
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items") or []
+        if not items:
+            return None
+        ts = float(data.get("ts") or os.path.getmtime(path))
+        return (ts, items)
+    except Exception as e:
+        print(f"[!] MustWatch disk cache read error: {e}")
+        return None
+
+
+def _save_mustwatch_disk(scope, ts, items):
+    path = _mustwatch_cache_path(scope)
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "items": items}, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[!] MustWatch disk cache write error: {e}")
+
+
+def _build_mustwatch_items(scope):
+    """Movies already on OTT (India) in the last MUSTWATCH_WINDOW_DAYS, ranked by box-office gross."""
+    from datetime import date, timedelta
+    from concurrent.futures import ThreadPoolExecutor
+    conf = MUSTWATCH[scope]
+    today = date.today()
+    params = {
+        "with_original_language": conf["lang"],
+        "with_watch_providers": ALL_OTT_IDS,
+        "with_watch_monetization_types": "flatrate",
+        "with_release_type": "4",
+        "watch_region": "IN",
+        "sort_by": "popularity.desc",
+        "include_adult": "false",
+        "primary_release_date.gte": (today - timedelta(days=MUSTWATCH_WINDOW_DAYS)).isoformat(),
+        "primary_release_date.lte": today.isoformat(),
+    }
+    if conf.get("genres"):
+        params["with_genres"] = conf["genres"]
+    if conf.get("exclude"):
+        params["without_genres"] = conf["exclude"]
+
+    movies = _discover_all(params, max_pages=MUSTWATCH_MAX_PAGES)
+    if not movies:
+        return []
+    # most-popular candidates first, then per-movie details (gross revenue + providers)
+    movies.sort(key=lambda m: float(m.get("popularity") or 0), reverse=True)
+    movies = movies[:MUSTWATCH_DETAIL_LIMIT]
+
+    def _detail(m):
+        mid = int(m["id"])
+        try:
+            return mid, tmdb_get(f"/movie/{mid}", {"append_to_response": "watch/providers"})
+        except Exception as e:
+            print(f"[!] MustWatch detail failed {mid}: {e}")
+            return mid, None
+
+    details = {}
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        for mid, d in ex.map(_detail, movies):
+            if d:
+                details[mid] = d
+
+    items = []
+    for m in movies:
+        mid = int(m["id"])
+        d = details.get(mid)
+        if not d:
+            continue
+        it = _make_ott_item(d, info=None)
+        it["revenue"] = int(d.get("revenue") or 0)
+        it["popularity"] = float(d.get("popularity") or 0)
+        it["imdb_id"] = d.get("imdb_id") or it.get("imdb_id")
+        it["year"] = str(it.get("release_year") or "")
+        wp = ((d.get("watch/providers") or {}).get("results") or {}).get("IN") or {}
+        flat = wp.get("flatrate") or []
+        names = []
+        for x in flat:
+            nm = x.get("provider_name") or ""
+            if not nm or "with ads" in nm.lower():
+                continue
+            if nm not in names:
+                names.append(nm)
+        it["ott_platform"] = " / ".join(names[:2]) if names else None
+        items.append(it)
+
+    # rank: movies with box-office gross first (highest gross), then popularity / votes
+    items.sort(key=lambda x: (1 if x.get("revenue") else 0, x.get("revenue") or 0,
+                              x.get("popularity") or 0, x.get("vote_count") or 0), reverse=True)
+    _attach_imdb_ratings(items, kind="movie")
+    return items
+
+
+def _rebuild_mustwatch(scope):
+    with _MUSTWATCH_BUILD_LOCK:
+        now = time.time()
+        with _MUSTWATCH_LOCK:
+            hit = _MUSTWATCH_CACHE.get(scope)
+        if hit and now - hit[0] < MUSTWATCH_CACHE_TTL:
+            return hit[1]
+        items = _build_mustwatch_items(scope)
+        ts = time.time()
+        with _MUSTWATCH_LOCK:
+            _MUSTWATCH_CACHE[scope] = (ts, items)
+        _save_mustwatch_disk(scope, ts, items)
+        print(f"[+] MustWatch cache rebuilt: {scope} ({len(items)} items)")
+        return items
+
+
+def get_mustwatch_items(scope):
+    with _MUSTWATCH_LOCK:
+        hit = _MUSTWATCH_CACHE.get(scope)
+    if hit and hit[1]:
+        return hit[1]
+    disk = _load_mustwatch_disk(scope)
+    if disk:
+        with _MUSTWATCH_LOCK:
+            _MUSTWATCH_CACHE.setdefault(scope, disk)
+        return disk[1]
+    return _rebuild_mustwatch(scope)
+
+
+def _shape_mustwatch_meta(item):
+    rev = int(item.get("revenue") or 0)
+    if rev >= 1_000_000_000:
+        gross = f"${rev / 1e9:.2f}B"
+    elif rev >= 1_000_000:
+        gross = f"${rev / 1e6:.0f}M"
+    elif rev > 0:
+        gross = f"${rev / 1000:.0f}K"
+    else:
+        gross = ""
+    plat = item.get("ott_platform") or ""
+    year = str(item.get("release_year") or "")
+    rt = _item_rating_tag(item)
+    info = " · ".join([b for b in (rt, gross, plat, year) if b])
+    desc_lines = []
+    if gross:
+        desc_lines.append(f"🏆 Must Watch · Box office {gross}")
+    if plat:
+        desc_lines.append(f"Streaming on {plat}")
+    desc = item.get("overview") or ""
+    if desc_lines:
+        desc = " · ".join(desc_lines) + ("\n\n" + desc if desc else "")
+    return {
+        "id": item.get("imdb_id") or f"tmdb:{item['tmdb_id']}",
+        "type": "movie",
+        "name": item["title"],
+        "poster": f"{TMDB_IMG}/w500{item['poster_path']}" if item.get("poster_path") else None,
+        "background": f"{TMDB_IMG}/w1280{item['backdrop_path']}" if item.get("backdrop_path") else None,
+        "description": desc,
+        "releaseInfo": info,
+        "imdbRating": (str(round(float(item["imdb_rating"]), 1)) if item.get("imdb_rating")
+                       else (str(round(item["vote_average"], 1)) if item.get("vote_average") else None)),
+    }
+
+
+def query_mustwatch(catalog_id, genre=None, year=None, search=None, skip=0):
+    items = get_mustwatch_items(catalog_id)
+    out = items
+    if genre and genre in GENRE_NAME_TO_ID:
+        gid = GENRE_NAME_TO_ID[genre]
+        out = [i for i in out if gid in (i.get("genre_ids") or [])]
+    if year and str(year).isdigit():
+        out = [i for i in out if str(i.get("release_year")) == str(year)]
+    if search:
+        s = search.lower()
+        out = [i for i in out if s in (i.get("title") or "").lower() or s in (i.get("overview") or "").lower()]
+    return {"metas": [_shape_mustwatch_meta(i) for i in out[skip:skip + 100]]}
+
+
 extra_default = [
     {"name": "genre", "options": GENRES + ROLE_PRESETS + YEARS, "isRequired": False},
     {"name": "search", "isRequired": False},
@@ -1123,18 +1331,21 @@ extra_series = [
 def get_manifest():
     return {
         "id": "org.nuvio.curatedcatalog",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "name": "Nuvio Curated Catalogs",
         "description": "Tamil, Hollywood, Animated & OTT Movies/Series (TMDB + IMDb IDs)",
         "resources": ["catalog"],
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:"],
         "catalogs": [
+            {"type": "movie", "id": "mustwatch-tamil", "name": "Must Watch · Tamil", "extra": extra_default},
             {"type": "movie", "id": "tamil-latest", "name": "Tamil Movies · Latest", "extra": extra_default},
             {"type": "movie", "id": "tamil-ott", "name": "Tamil OTT Releases", "extra": extra_ott_tamil},
             {"type": "series", "id": "tamil-series", "name": "Tamil Series · Latest", "extra": extra_series},
+            {"type": "movie", "id": "mustwatch-animated", "name": "Must Watch · Animated", "extra": extra_default},
             {"type": "movie", "id": "animated-latest", "name": "Animated Movies · Latest", "extra": extra_default},
             {"type": "movie", "id": "animated-ott-en", "name": "Animated OTT Releases", "extra": extra_ott_anim},
+            {"type": "movie", "id": "mustwatch-hollywood", "name": "Must Watch · Hollywood", "extra": extra_default},
         ],
     }
 
@@ -1492,6 +1703,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 search = merged.get("search", [None])[0]
                 skip = int(merged.get("skip", ["0"])[0])
                 if media_type == "movie":
+                    if catalog_id in MUSTWATCH:
+                        return self.send_json(query_mustwatch(catalog_id, genre=genre, year=year, search=search, skip=skip))
                     if catalog_id in LIVE_OTT:
                         return self.send_json(query_ott_live(catalog_id, genre=genre, year=year, search=search, skip=skip))
                     if catalog_id in LATEST_LIVE:
