@@ -1,4 +1,4 @@
-name: Keep Render Awake
+name: Keep Catalog Server Awake (Railway)
 
 on:
   schedule:
@@ -9,15 +9,15 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Warm Render caches
+      - name: Warm catalog caches
         run: |
           for u in \
-            https://nuvio-catalog-addon.onrender.com/health \
-            https://nuvio-catalog-addon.onrender.com/manifest.json \
-            https://nuvio-catalog-addon.onrender.com/catalog/movie/tamil-latest.json \
-            https://nuvio-catalog-addon.onrender.com/catalog/movie/tamil-ott.json \
-            https://nuvio-catalog-addon.onrender.com/catalog/series/tamil-series.json \
-            https://nuvio-catalog-addon.onrender.com/catalog/movie/animated-latest.json \
-            https://nuvio-catalog-addon.onrender.com/catalog/movie/animated-ott-en.json ; do
+            https://nuvio-catalog-addon-production.up.railway.app/health \
+            https://nuvio-catalog-addon-production.up.railway.app/manifest.json \
+            https://nuvio-catalog-addon-production.up.railway.app/catalog/movie/tamil-latest.json \
+            https://nuvio-catalog-addon-production.up.railway.app/catalog/movie/tamil-ott.json \
+            https://nuvio-catalog-addon-production.up.railway.app/catalog/series/tamil-series.json \
+            https://nuvio-catalog-addon-production.up.railway.app/catalog/movie/animated-latest.json \
+            https://nuvio-catalog-addon-production.up.railway.app/catalog/movie/animated-ott-en.json ; do
             curl -fsS -m 100 -o /dev/null "$u" || true
           done
