@@ -4,7 +4,7 @@
     "title": "Tamil OTT",
     "backdropImageUrl": null,
     "pinToTop": false,
-    "viewMode": "TABBED_GRID",
+    "viewMode": "ROWS",
     "showAllTab": true,
     "folders": [
       {
@@ -126,7 +126,7 @@
     "title": "Animated OTT",
     "backdropImageUrl": null,
     "pinToTop": false,
-    "viewMode": "TABBED_GRID",
+    "viewMode": "ROWS",
     "showAllTab": true,
     "folders": [
       {

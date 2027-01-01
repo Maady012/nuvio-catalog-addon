@@ -53,7 +53,7 @@ def collection(cid, title, platforms, catalog_id):
         "title": title,
         "backdropImageUrl": None,
         "pinToTop": False,
-        "viewMode": "TABBED_GRID",
+        "viewMode": "ROWS",
         "showAllTab": True,
         "folders": [folder(p, catalog_id) for p in platforms],
     }
