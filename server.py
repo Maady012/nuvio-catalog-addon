@@ -132,6 +132,10 @@ def get_conn():
     return conn
 
 
+_TMDB_SESSION = requests.Session()
+_TMDB_ATTEMPTS = 5
+
+
 def tmdb_get(endpoint, params=None):
     if not TMDB_API_KEY:
         return {}
@@ -141,9 +145,17 @@ def tmdb_get(endpoint, params=None):
         headers["Authorization"] = f"Bearer {TMDB_API_KEY}"
     else:
         params["api_key"] = TMDB_API_KEY
-    r = requests.get(f"https://api.themoviedb.org/3{endpoint}", params=params, headers=headers, timeout=10)
-    r.raise_for_status()
-    return r.json()
+    url = f"https://api.themoviedb.org/3{endpoint}"
+    last_err = None
+    for attempt in range(_TMDB_ATTEMPTS):
+        try:
+            r = _TMDB_SESSION.get(url, params=params, headers=headers, timeout=(5, 12))
+            r.raise_for_status()
+            return r.json()
+        except requests.exceptions.RequestException as e:
+            last_err = e
+            time.sleep(0.4 * (attempt + 1))
+    raise last_err
 
 
 def upsert_tmdb_movies(conn, movies_list, extra_actor=None, extra_role=None, extra_provider=None):
