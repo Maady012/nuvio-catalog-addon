@@ -3,6 +3,7 @@ import re
 import json
 import gzip
 import time
+import random
 import threading
 import sqlite3
 import urllib.parse
@@ -1343,10 +1344,10 @@ extra_series = [
 def get_manifest():
     return {
         "id": "org.nuvio.curatedcatalog",
-        "version": "2.1.0",
+        "version": "2.1.1",
         "name": "Nuvio Curated Catalogs",
         "description": "Tamil, Hollywood, Animated & OTT Movies/Series (TMDB + IMDb IDs)",
-        "resources": ["catalog"],
+        "resources": ["catalog", "meta", "stream"],
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:"],
         "catalogs": [
@@ -1358,11 +1359,31 @@ def get_manifest():
             {"type": "movie", "id": "animated-latest", "name": "Animated Movies · Latest", "extra": extra_default},
             {"type": "movie", "id": "animated-ott-en", "name": "Animated OTT Releases", "extra": extra_ott_anim},
             {"type": "movie", "id": "mustwatch-hollywood", "name": "Must Watch · Hollywood", "extra": extra_default},
+            # NEW: Einthusan TV Live — appended LAST so existing rows keep order
+            {"type": "movie", "id": LIVE_CATALOG_ID, "name": "Einthusan TV · Live", "extra": extra_default},
         ],
     }
 
 
 def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: str = None, skip: int = 0):
+    # NEW: Einthusan TV Live catalog — returns one live item
+    if catalog_id == LIVE_CATALOG_ID:
+        now = time.time()
+        block = int(now // BLOCK_SECONDS)
+        info = get_live_block_info(block)
+        if info:
+            year_str = f" ({info['year']})" if info.get("year") else ""
+            return {"metas": [{
+                "id": LIVE_ITEM_ID,
+                "type": "movie",
+                "name": f"Einthusan TV · Live{year_str}",
+                "poster": "http://129.203.7.49:8080/poster.svg",
+                "background": None,
+                "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
+                "releaseInfo": str(info.get("year") or ""),
+                "imdbRating": None,
+            }]}
+        return {"metas": []}
     conn = get_conn()
     where = []
     params = []
@@ -1541,6 +1562,526 @@ def query_series_catalog(catalog_id: str, genre: str = None, year: str = None, s
     return result
 
 
+# ===== Einthusan TV Live Channel (additive; existing catalogs/resources untouched) =====
+# Design: each 30-min clock block picks ONE Tamil movie (deterministic, no back-to-back repeats).
+# The block is built from ~20 random SHORT CHUNKS (60-120s each) of that same movie,
+# cut at whole HLS segment boundaries, shuffled randomly (not chronological),
+# with #EXT-X-DISCONTINUITY between chunks. Total ~1800s per block.
+RELAY_BASE = "https://einthusan-relay.onrender.com"
+LIVE_CATALOG_ID = "einthusan-tv-live"
+LIVE_ITEM_ID = "einthusan-tv-tamil-live"
+LIVE_STREAM_ID = "einthusan-tv-tamil-live"
+BLOCK_SECONDS = 1800
+LOOKBACK_SECONDS = 30
+LOOKAHEAD_SECONDS = 120
+LIVE_CACHE_TTL = 300
+
+TAMIL_MOVIE_POOL = [
+    "Leo", "Vikram", "Jailer", "Master", "Beast", "Ponniyin Selvan", "Ponniyin Selvan 2",
+    "Indian 2", "Vada Chennai", "Kaithi", "Sarkar", "Bigil", "Maari", "Maari 2",
+    "Don", "Vikram Vedha", "Kabali", "Theri", "Petta", "Darbar", "Annaatthe",
+    "Etharkkum Thunindhavan", "Varisu", "Thunivu", "Varalaru Mukiyam",
+    "Chandramukhi", "Chandramukhi 2", "Jigarthanda", "Jigarthanda Double X",
+    "Pariyerum Perumal", "Amaran", "Sarpatta Parambarai", "Asuran", "Kaala",
+    "Super Deluxe", "Doctor", "Nenjukku Needhi", "Sardar",
+    "Kalki", "2.0", "Enthiran", "Sivaji",
+]
+
+_LIVE_CACHE = {}
+_LIVE_LOCK = threading.Lock()
+_LIVE_BUILD_LOCK = threading.Lock()
+
+
+def http_get_text(url, timeout=50, extra_headers=None):
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    if extra_headers:
+        headers.update(extra_headers)
+    r = requests.get(url, headers=headers, timeout=timeout)
+    r.raise_for_status()
+    return r.text
+
+
+def resolve_movie_hls(movie):
+    """Search relay for a Tamil movie, resolve its HLS, and get year from TMDB."""
+    try:
+        html = http_get_text(
+            RELAY_BASE + "/search?lang=tamil&query=" + urllib.parse.quote(movie),
+            timeout=40,
+        )
+    except Exception as e:
+        print(f"[!] live search failed for {movie}: {e}")
+        return None
+
+    paths = re.findall(r"/movie/watch/[A-Za-z0-9]+/", html)
+    # Deduplicate while preserving order
+    seen = set()
+    paths = [p for p in paths if not (p in seen or seen.add(p))]
+    if not paths:
+        print(f"[!] live search no paths for {movie}")
+        return None
+
+    path = paths[0]
+    # Ensure the path carries the language parameter for the relay
+    if "?" not in path:
+        path = path + "?lang=tamil"
+    try:
+        enc = urllib.parse.quote(path, safe="")
+        data = json.loads(
+            http_get_text(
+                RELAY_BASE + "/resolve-stream?path=" + enc,
+                timeout=60,
+            )
+        )
+    except Exception as e:
+        print(f"[!] live resolve failed for {movie}: {e}")
+        return None
+
+    sd = data.get("streamData", {})
+    if not isinstance(sd, dict):
+        sd = {}
+    hls = sd.get("HLSLink")
+    if not hls:
+        print(f"[!] live no HLS for {movie}")
+        return None
+
+    year = None
+    if TMDB_API_KEY:
+        try:
+            res = tmdb_get("/search/movie", {"query": movie, "include_adult": "false"})
+            results = res.get("results", [])
+            if results:
+                rd = results[0].get("release_date", "")
+                if rd and len(rd) >= 4:
+                    year = int(rd[:4])
+        except Exception as e:
+            print(f"[!] live tmdb year failed for {movie}: {e}")
+
+    return {"movie": movie, "hls": hls, "path": path, "year": year}
+
+
+def parse_manifest_segments(manifest_text):
+    """Parse HLS manifest into list of (duration, url) tuples."""
+    segments = []
+    lines_ = manifest_text.strip().splitlines()
+    i = 0
+    while i < len(lines_):
+        line = lines_[i].strip()
+        if line.startswith("#EXTINF:"):
+            try:
+                dur = float(line.split(":")[1].split(",")[0])
+            except Exception:
+                dur = 5.0
+            i += 1
+            if i < len(lines_):
+                url = lines_[i].strip()
+                segments.append((dur, url))
+        i += 1
+    return segments
+
+
+def build_chunks(segments, duration, block):
+    """Build ~20 random short chunks (60-120s each) from the movie, cut at segment boundaries.
+
+    Chunks are non-overlapping, spread across the whole runtime (avoid first 5%),
+    and returned in shuffled random order. Deterministic per block (seeded RNG).
+    Returns (chunks, block_duration).
+    """
+    rng = random.Random(block)
+    D = duration
+    if D < 300:
+        return [], 0.0
+
+    # Build cumulative positions for segment boundary alignment
+    cum_positions = [0.0]
+    for dur, _ in segments:
+        cum_positions.append(cum_positions[-1] + dur)
+
+    # Valid time range: avoid first 5% (intro)
+    valid_start_time = D * 0.05
+    valid_end_time = D
+
+    target = BLOCK_SECONDS  # ~1800s
+    min_total = target - 30  # 1770s
+
+    chunks = []
+    used_time_ranges = []  # list of (start_time, end_time)
+
+    max_attempts = 200
+    attempt = 0
+
+    def time_to_seg_index(t):
+        """Find segment index containing time t."""
+        for idx in range(len(segments)):
+            if cum_positions[idx + 1] > t:
+                return idx
+        return len(segments) - 1
+
+    while sum(c["duration"] for c in chunks) < min_total and attempt < max_attempts:
+        attempt += 1
+
+        # Pick random start time in valid range (need at least 60s remaining)
+        max_start = valid_end_time - 60
+        if max_start <= valid_start_time:
+            break
+        start_time = rng.uniform(valid_start_time, max_start)
+        chunk_len_target = rng.uniform(60, 120)
+        end_time = min(start_time + chunk_len_target, valid_end_time)
+
+        # Check overlap with existing chunks (by time range)
+        overlap = False
+        for (us, ue) in used_time_ranges:
+            if not (end_time <= us or start_time >= ue):
+                overlap = True
+                break
+        if overlap:
+            continue
+
+        # Collect whole segments within [start_time, end_time)
+        segs = []
+        seg_start_idx = time_to_seg_index(start_time)
+        cum = cum_positions[seg_start_idx]
+        j = seg_start_idx
+        while j < len(segments) and cum < end_time:
+            dur, url = segments[j]
+            seg_start = cum
+            seg_end = cum + dur
+            # Only include whole segments fully within range
+            if seg_start >= start_time and seg_end <= end_time:
+                segs.append((dur, url))
+                cum = seg_end
+                j += 1
+            elif seg_start < start_time:
+                # Segment starts before our range - skip it (partial)
+                cum = seg_end
+                j += 1
+                continue
+            else:
+                # Segment ends after our range - stop (partial)
+                break
+
+        chunk_total = sum(d for d, _ in segs)
+        if chunk_total >= 45 and len(segs) >= 1:
+            # Record time range used (actual covered range)
+            actual_start = cum_positions[seg_start_idx]
+            actual_end = cum
+            used_time_ranges.append((actual_start, actual_end))
+            chunks.append({
+                "duration": chunk_total,
+                "segments": segs,
+            })
+
+    # Shuffle chunks into random (non-chronological) order
+    rng.shuffle(chunks)
+
+    block_duration = sum(c["duration"] for c in chunks)
+    return chunks, block_duration
+
+
+def get_live_block_info(block, force_refresh=False):
+    """Get cached or compute live block info: movie, HLS, chunks, durations."""
+    with _LIVE_LOCK:
+        hit = _LIVE_CACHE.get(block)
+    if hit and not force_refresh and time.time() - hit[0] < LIVE_CACHE_TTL:
+        return hit[1]
+
+    with _LIVE_BUILD_LOCK:
+        with _LIVE_LOCK:
+            hit = _LIVE_CACHE.get(block)
+        if hit and not force_refresh and time.time() - hit[0] < LIVE_CACHE_TTL:
+            return hit[1]
+
+        movie = get_movie_for_block(block)
+        resolved = resolve_movie_hls(movie)
+        if not resolved:
+            return None
+
+        try:
+            enc = urllib.parse.quote(resolved["hls"], safe="")
+            manifest = http_get_text(
+                RELAY_BASE + "/proxy-hls?url=" + enc, timeout=60
+            )
+        except Exception as e:
+            print(f"[!] live proxy-hls failed for block {block}: {e}")
+            return None
+
+        segments = parse_manifest_segments(manifest)
+        duration = sum(d for d, _ in segments)
+
+        chunks, block_duration = build_chunks(segments, duration, block)
+        if not chunks:
+            return None
+
+        # Pre-compute flat segment list with global sequence numbers and abs URLs
+        all_segments = []  # (seq, dur, abs_url, chunk_idx, seg_idx_within_chunk)
+        seq = 0
+        for ci, c in enumerate(chunks):
+            for si, (dur, rel_url) in enumerate(c["segments"]):
+                abs_url = RELAY_BASE + rel_url
+                all_segments.append((seq, dur, abs_url, ci, si))
+                seq += 1
+
+        info = {
+            "block": block,
+            "movie": movie,
+            "year": resolved.get("year"),
+            "hls": resolved["hls"],
+            "path": resolved["path"],
+            "chunks": chunks,
+            "all_segments": all_segments,
+            "block_duration": block_duration,
+            "num_segments": len(all_segments),
+            "fetched_at": time.time(),
+        }
+
+        with _LIVE_LOCK:
+            _LIVE_CACHE[block] = (time.time(), info)
+        return info
+
+
+def get_movie_for_block(block):
+    """Deterministic movie choice per block, avoiding consecutive repeats."""
+    rng = random.Random(block)
+    with _LIVE_LOCK:
+        prev_movie = None
+        if block - 1 in _LIVE_CACHE:
+            prev_movie = _LIVE_CACHE[block - 1][1].get("movie")
+
+    available = [m for m in TAMIL_MOVIE_POOL if m != prev_movie]
+    if not available:
+        available = list(TAMIL_MOVIE_POOL)
+    return rng.choice(available)
+
+
+def format_vtt_time(seconds):
+    """Format seconds as HH:MM:SS.mmm for WebVTT."""
+    seconds = max(0, float(seconds))
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = seconds % 60
+    return f"{h:02d}:{m:02d}:{s:06.3f}".replace(".", ",")
+
+
+def generate_live_playlist(now=None, debug_t=None):
+    """Generate a live HLS media playlist for the current 30-min block.
+
+    The playlist serves chunks in shuffled random order. At wall-clock time t,
+    it finds which chunk is currently "live" and serves from that position onward
+    with lookback/lookahead, adding #EXT-X-DISCONTINUITY at chunk boundaries.
+    """
+    t = debug_t if debug_t is not None else (now or time.time())
+    block = int(t // BLOCK_SECONDS)
+    block_start = block * BLOCK_SECONDS
+
+    info = get_live_block_info(block)
+    if not info:
+        return "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-ENDLIST\n", "application/vnd.apple.mpegurl"
+
+    elapsed = t - block_start
+    if elapsed < 0:
+        elapsed = 0.0
+    if elapsed >= info["block_duration"]:
+        return (
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:5\\n#EXT-X-ENDLIST\\n",
+            "application/vnd.apple.mpegurl",
+        )
+
+    all_seg = info["all_segments"]
+    chunks = info["chunks"]
+
+    # Compute cumulative chunk durations to find which chunk is live at `elapsed`
+    chunk_cum = 0.0
+    live_chunk_idx = 0
+    live_chunk_start_offset = 0.0
+    for ci, c in enumerate(chunks):
+        if chunk_cum + c["duration"] > elapsed:
+            live_chunk_idx = ci
+            live_chunk_start_offset = chunk_cum
+            break
+        chunk_cum += c["duration"]
+    else:
+        return (
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:5\\n#EXT-X-ENDLIST\\n",
+            "application/vnd.apple.mpegurl",
+        )
+
+    within_chunk = elapsed - live_chunk_start_offset
+
+    # Find the segment within the live chunk that contains `within_chunk`
+    seg_rel_cum = 0.0
+    start_seg_pos = 0
+    for si, (dur, _) in enumerate(chunks[live_chunk_idx]["segments"]):
+        global_idx = sum(len(ch["segments"]) for ch in chunks[:live_chunk_idx]) + si
+        if seg_rel_cum + dur > within_chunk:
+            start_seg_pos = global_idx
+            break
+        seg_rel_cum += dur
+    else:
+        start_seg_pos = sum(len(ch["segments"]) for ch in chunks[:live_chunk_idx + 1]) - 1
+
+    # Find start position within that segment (for mid-segment join)
+    seg_rel_cum2 = 0.0
+    within_seg = 0.0
+    for dur, _ in chunks[live_chunk_idx]["segments"]:
+        if seg_rel_cum2 + dur > within_chunk:
+            within_seg = within_chunk - seg_rel_cum2
+            break
+        seg_rel_cum2 += dur
+
+    # Determine lookback start index
+    lookback_time = max(0.0, within_chunk - LOOKBACK_SECONDS)
+    lb_seg_cum = 0.0
+    lookback_idx = start_seg_pos
+    for si, (dur, _) in enumerate(chunks[live_chunk_idx]["segments"]):
+        global_idx = sum(len(ch["segments"]) for ch in chunks[:live_chunk_idx]) + si
+        if lb_seg_cum + dur > lookback_time:
+            lookback_idx = global_idx
+            break
+        lb_seg_cum += dur
+
+    # Determine lookahead end index
+    lookahead_end_time = min(info["block_duration"], within_chunk + LOOKAHEAD_SECONDS)
+    end_chunk_relative = live_chunk_start_offset + lookahead_end_time
+    end_global_idx = len(all_seg) - 1
+    cum = 0.0
+    for ci, c in enumerate(chunks):
+        for si, (dur, _) in enumerate(c["segments"]):
+            if cum + dur > end_chunk_relative:
+                end_global_idx = sum(len(ch["segments"]) for ch in chunks[:ci]) + si
+                break
+            cum += dur
+
+    # Emit segments from lookback_idx to end_global_idx
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:4",
+        "#EXT-X-TARGETDURATION:5",
+        f"#EXT-X-MEDIA-SEQUENCE:{start_seg_pos}",
+    ]
+    prev_chunk = -1
+    for gi in range(lookback_idx, min(end_global_idx + 1, len(all_seg))):
+        seq, dur, abs_url, ci, si = all_seg[gi]
+        if ci != prev_chunk:
+            if prev_chunk != -1:
+                lines.append("#EXT-X-DISCONTINUITY")
+            prev_chunk = ci
+        if gi == start_seg_pos and within_seg > 0:
+            adj_dur = max(0.1, dur - within_seg)
+            lines.append(f"#EXTINF:{adj_dur},")
+        else:
+            lines.append(f"#EXTINF:{dur},")
+        lines.append(abs_url)
+
+    return "\n".join(lines) + "\n", "application/vnd.apple.mpegurl"
+
+
+def generate_nowplaying_vtt(now=None):
+    """Generate WebVTT subtitle cues for 'Now Playing' at block boundaries."""
+    t = now or time.time()
+    start_block = int(t // BLOCK_SECONDS) - 1
+    end_block = int(t // BLOCK_SECONDS) + 6
+
+    cues = ["WEBVTT", ""]
+    for b in range(start_block, end_block + 1):
+        block_start = b * BLOCK_SECONDS
+        block_end = block_start + BLOCK_SECONDS
+
+        if block_end < t - 60:
+            continue
+
+        info = get_live_block_info(b)
+        if not info:
+            continue
+
+        year_str = f" ({info['year']})" if info.get("year") else ""
+        title = "\\u25b6 Now Playing: " + info["movie"] + year_str
+
+        vtt_start = format_vtt_time(max(0, block_start - t))
+        vtt_end = format_vtt_time(max(0, block_end - t))
+        cues.append(vtt_start + " --> " + vtt_end)
+        cues.append(title)
+        cues.append("")
+
+    return "\n".join(cues) + "\n"
+
+
+def format_xmltv_time(epoch):
+    """Format epoch as XMLTV YYYYMMDDHHMMSS +0000."""
+    import datetime
+
+    dt = datetime.datetime.utcfromtimestamp(epoch)
+    return dt.strftime("%Y%m%d%H%M%S") + " +0000"
+
+
+def generate_epg_xml(now=None):
+    """Generate XMLTV guide from the same block schedule as /live.m3u8."""
+    t = now or time.time()
+    start_block = int(t // BLOCK_SECONDS) - 2
+    end_block = int(t // BLOCK_SECONDS) + 24
+
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    lines.append('<tv source-info-url="http://129.203.7.49:8080/" generator-info-name="Nuvio Einthusan TV">')
+
+    for b in range(start_block, end_block + 1):
+        block_start = b * BLOCK_SECONDS
+        block_end = block_start + BLOCK_SECONDS
+
+        info = get_live_block_info(b)
+        if not info:
+            continue
+
+        year_str = f" ({info['year']})" if info.get("year") else ""
+        title = "Einthusan TV \\u00b7 Live \\u2014 " + info["movie"] + year_str + " \\u2014 Random Scenes"
+        desc = "Random scene · Einthusan TV"
+
+        start_str = format_xmltv_time(block_start)
+        stop_str = format_xmltv_time(block_end)
+
+        lines.append(
+            '<programme start="' + start_str + '" stop="' + stop_str + '" channel="einthusan.tv.live">'
+        )
+        lines.append('<title lang="en">' + title + "</title>")
+        lines.append('<desc lang="en">' + desc + "</desc>")
+        lines.append("</programme>")
+
+    lines.append("</tv>")
+    return "\n".join(lines) + "\n"
+
+
+POSTER_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"750\" viewBox=\"0 0 500 750\">\n  <rect width=\"500\" height=\"750\" fill=\"#1a1a2e\"/>\n  <circle cx=\"250\" cy=\"300\" r=\"100\" fill=\"#16213e\"/>\n  <text x=\"250\" y=\"460\" font-family=\"Arial, sans-serif\" font-size=\"32\" fill=\"#e94567\" text-anchor=\"middle\">EINTHUSAN</text>\n  <text x=\"250\" y=\"500\" font-family=\"Arial, sans-serif\" font-size=\"20\" fill=\"#0f3460\" text-anchor=\"middle\">TV \u00b7 LIVE</text>\n  <text x=\"250\" y=\"540\" font-family=\"Arial, sans-serif\" font-size=\"18\" fill=\"#e94567\" text-anchor=\"middle\">Tamil Movies</text>\n  <text x=\"250\" y=\"570\" font-family=\"Arial, sans-serif\" font-size=\"16\" fill=\"#0f3460\" text-anchor=\"middle\">24/7 Random</text>\n  <rect x=\"150\" y=\"620\" width=\"200\" height=\"40\" fill=\"#e94567\" rx=\"8\"/>\n  <text x=\"250\" y=\"648\" font-family=\"Arial, sans-serif\" font-size=\"18\" fill=\"#ffffff\" text-anchor=\"middle\">PLAY NOW</text>\n</svg>"
+
+
+def get_live_meta():
+    now = time.time()
+    block = int(now // BLOCK_SECONDS)
+    info = get_live_block_info(block)
+    if not info:
+        return {"meta": {
+            "id": LIVE_ITEM_ID,
+            "type": "movie",
+            "name": "Einthusan TV \u00b7 Live",
+            "poster": "http://129.203.7.49:8080/poster.svg",
+            "background": None,
+            "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
+            "releaseInfo": "",
+        }}
+    year_str = f" ({info['year']})" if info.get("year") else ""
+    return {"meta": {
+        "id": LIVE_ITEM_ID,
+        "type": "movie",
+        "name": "Einthusan TV \u00b7 Live" + year_str,
+        "poster": "http://129.203.7.49:8080/poster.svg",
+        "background": None,
+        "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
+        "releaseInfo": str(info.get("year") or ""),
+    }}
+
+
+def get_live_stream():
+    return {"streams": [{
+        "id": LIVE_STREAM_ID,
+        "title": "Einthusan TV \u2014 Live 24/7",
+        "url": "http://129.203.7.49:8080/live.m3u8",
+    }]}
 class CatalogHandler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
         body = json.dumps(data, separators=(",", ":")).encode("utf-8")
@@ -1702,6 +2243,70 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         "providers": json.loads(r["providers"] or "[]") if "providers" in r.keys() else [],
                     })
                 return self.send_json({"movies": movies})
+
+            # ===== Einthusan TV Live routes =====
+            if path == "/live.m3u8":
+                debug_t = qs.get("t", [None])[0]
+                try:
+                    t = float(debug_t) if debug_t else None
+                except ValueError:
+                    t = None
+                playlist, ctype = generate_live_playlist(now=None, debug_t=t)
+                body = playlist.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", ctype + "; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/playlist.m3u":
+                poster = "http://129.203.7.49:8080/poster.svg"
+                body = (
+                    "#EXTM3U\n"
+                    f'#EXTINF:-1 tvg-id="einthusan.tv.live" tvg-name="Einthusan TV · Live" tvg-logo="{poster}" group-title="Einthusan TV",Einthusan TV · Live\n'
+                    "http://129.203.7.49:8080/live.m3u8\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-mpegURL; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/epg.xml":
+                epg = generate_epg_xml()
+                body = epg.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/poster.svg":
+                body = POSTER_SVG.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path.startswith("/meta/") and path.endswith(".json"):
+                sub = path[len("/meta/"):-len(".json")].split("/", 1)
+                if len(sub) == 2 and sub[0] == "movie" and sub[1] == LIVE_ITEM_ID:
+                    return self.send_json(get_live_meta())
+                return self.send_json({"error": "Not found"}, 404)
+            if path.startswith("/stream/") and path.endswith(".json"):
+                sub = path[len("/stream/"):-len(".json")].split("/", 1)
+                if len(sub) == 2 and sub[0] == "movie" and sub[1] == LIVE_STREAM_ID:
+                    return self.send_json(get_live_stream())
+                return self.send_json({"error": "Not found"}, 404)
 
             if (path.startswith("/catalog/movie/") or path.startswith("/catalog/series/")) and path.endswith(".json"):
                 prefix = "/catalog/series/" if path.startswith("/catalog/series/") else "/catalog/movie/"
