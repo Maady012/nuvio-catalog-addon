@@ -1349,7 +1349,7 @@ def get_manifest():
         "description": "Tamil, Hollywood, Animated & OTT Movies/Series (TMDB + IMDb IDs)",
         "resources": ["catalog", "meta", "stream"],
         "types": ["movie", "series"],
-        "idPrefixes": ["tt", "tmdb:"],
+        "idPrefixes": ["tt", "tmdb:", "einthusan-"],
         "catalogs": [
             {"type": "movie", "id": "mustwatch-tamil", "name": "Must Watch · Tamil", "extra": extra_default},
             {"type": "movie", "id": "tamil-latest", "name": "Tamil Movies · Latest", "extra": extra_default},
@@ -1377,7 +1377,7 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
                 "type": "movie",
                 "name": "Einthusan TV \u00b7 Live",
                 "poster": "http://129.203.7.49:8080/poster.svg",
-                "background": None,
+                "background": "http://129.203.7.49:8080/poster.svg",
                 "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
                 "releaseInfo": str(info.get("year") or ""),
                 "imdbRating": None,
@@ -2136,7 +2136,7 @@ def get_live_meta():
             "type": "movie",
             "name": "Einthusan TV \u00b7 Live",
             "poster": "http://129.203.7.49:8080/poster.svg",
-            "background": None,
+            "background": "http://129.203.7.49:8080/poster.svg",
             "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
             "releaseInfo": "",
         }}
@@ -2146,7 +2146,7 @@ def get_live_meta():
         "type": "movie",
         "name": "Einthusan TV \u00b7 Live",
         "poster": "http://129.203.7.49:8080/poster.svg",
-        "background": None,
+        "background": "http://129.203.7.49:8080/poster.svg",
         "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
         "releaseInfo": str(info.get("year") or ""),
     }}
