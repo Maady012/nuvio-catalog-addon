@@ -1372,11 +1372,10 @@ def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: 
         block = int(now // BLOCK_SECONDS)
         info = get_live_block_info(block)
         if info:
-            year_str = f" ({info['year']})" if info.get("year") else ""
             return {"metas": [{
                 "id": LIVE_ITEM_ID,
                 "type": "movie",
-                "name": f"Einthusan TV · Live{year_str}",
+                "name": "Einthusan TV \u00b7 Live",
                 "poster": "http://129.203.7.49:8080/poster.svg",
                 "background": None,
                 "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
