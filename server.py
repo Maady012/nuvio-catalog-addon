@@ -1365,6 +1365,23 @@ def get_manifest():
     }
 
 
+def get_tv_manifest():
+    """Pure standalone addon manifest for Einthusan TV · Live (own id under /tv/)."""
+    return {
+        "id": "org.einthusan.tv.live",
+        "version": "1.0.0",
+        "name": "Einthusan TV \u00b7 Live",
+        "description": "24/7 random Tamil movies from Einthusan \u2014 one new movie every 30 minutes, shuffled random scenes.",
+        "logo": "http://129.203.7.49:8080/poster.svg",
+        "resources": ["catalog", "meta", "stream"],
+        "types": ["movie"],
+        "idPrefixes": ["einthusan-"],
+        "catalogs": [
+            {"type": "movie", "id": LIVE_CATALOG_ID, "name": "Einthusan TV \u00b7 Live", "extra": []},
+        ],
+    }
+
+
 def query_catalog(catalog_id: str, genre: str = None, year: str = None, search: str = None, skip: int = 0):
     # NEW: Einthusan TV Live catalog — returns one live item
     if catalog_id == LIVE_CATALOG_ID:
@@ -2165,7 +2182,7 @@ def get_live_stream():
         }],
     }]}
 class CatalogHandler(BaseHTTPRequestHandler):
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, cache="public, max-age=300"):
         body = json.dumps(data, separators=(",", ":")).encode("utf-8")
         use_gzip = "gzip" in self.headers.get("Accept-Encoding", "").lower() and len(body) > 512
         if use_gzip:
@@ -2176,7 +2193,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         if status == 200:
-            self.send_header("Cache-Control", "public, max-age=300")
+            self.send_header("Cache-Control", cache)
         if use_gzip:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
@@ -2199,6 +2216,25 @@ class CatalogHandler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             qs = urllib.parse.parse_qs(parsed.query)
+
+            # ===== Pure Einthusan TV · Live addon (base /tv/) =====
+            if path == "/tv/manifest.json":
+                return self.send_json(get_tv_manifest(), cache="no-cache")
+            if path.startswith("/tv/meta/") and path.endswith(".json"):
+                sub = path[len("/tv/meta/"):-len(".json")].split("/", 1)
+                if len(sub) == 2 and sub[0] == "movie" and sub[1] == LIVE_ITEM_ID:
+                    return self.send_json(get_live_meta(), cache="no-cache")
+                return self.send_json({"error": "Not found"}, 404)
+            if path.startswith("/tv/stream/") and path.endswith(".json"):
+                sub = path[len("/tv/stream/"):-len(".json")].split("/", 1)
+                if len(sub) == 2 and sub[0] == "movie" and sub[1] == LIVE_STREAM_ID:
+                    return self.send_json(get_live_stream(), cache="no-cache")
+                return self.send_json({"error": "Not found"}, 404)
+            if path.startswith("/tv/catalog/") and path.endswith(".json"):
+                sub = path[len("/tv/catalog/"):-len(".json")].split("/", 1)
+                if len(sub) == 2 and sub[0] == "movie" and sub[1] == LIVE_CATALOG_ID:
+                    return self.send_json(query_catalog(LIVE_CATALOG_ID), cache="no-cache")
+                return self.send_json({"error": "Not found"}, 404)
 
             if path == "/":
                 with open(os.path.join(os.path.dirname(__file__), "index.html"), "r", encoding="utf-8") as f:
