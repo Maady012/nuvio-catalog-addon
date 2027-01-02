@@ -1956,6 +1956,7 @@ def generate_live_playlist(now=None, debug_t=None):
         "#EXT-X-VERSION:4",
         "#EXT-X-TARGETDURATION:5",
         f"#EXT-X-MEDIA-SEQUENCE:{start_seg_pos}",
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Now Playing",LANGUAGE="eng",AUTOSELECT=YES,DEFAULT=YES,URI="http://129.203.7.49:8080/nowplaying.vtt"',
     ]
     prev_chunk = -1
     for gi in range(lookback_idx, min(end_global_idx + 1, len(all_seg))):
@@ -2081,6 +2082,12 @@ def get_live_stream():
         "id": LIVE_STREAM_ID,
         "title": "Einthusan TV \u2014 Live 24/7",
         "url": "http://129.203.7.49:8080/live.m3u8",
+        "subtitles": [{
+            "id": "nowplaying-en",
+            "url": "http://129.203.7.49:8080/nowplaying.vtt",
+            "lang": "eng",
+            "label": "Now Playing",
+        }],
     }]}
 class CatalogHandler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
@@ -2293,6 +2300,17 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "image/svg+xml")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/nowplaying.vtt":
+                vtt = generate_nowplaying_vtt()
+                body = vtt.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/vtt; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
