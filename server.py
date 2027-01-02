@@ -1589,7 +1589,7 @@ LIVE_ITEM_ID = "einthusan-tv-tamil-live"
 LIVE_STREAM_ID = "einthusan-tv-tamil-live"
 BLOCK_SECONDS = 1800
 LOOKBACK_SECONDS = 30
-LOOKAHEAD_SECONDS = 120
+LOOKAHEAD_SECONDS = 30
 LIVE_CACHE_TTL = 300
 
 TAMIL_MOVIE_POOL = [
@@ -2017,10 +2017,15 @@ def generate_live_playlist(now=None, debug_t=None):
     end_chunk_relative = live_chunk_start_offset + lookahead_end_time
     end_global_idx = len(all_seg) - 1
     cum = 0.0
+    found_end = False
     for ci, c in enumerate(chunks):
+        if found_end:
+            break
+        base_idx = sum(len(ch["segments"]) for ch in chunks[:ci])
         for si, (dur, _) in enumerate(c["segments"]):
             if cum + dur > end_chunk_relative:
-                end_global_idx = sum(len(ch["segments"]) for ch in chunks[:ci]) + si
+                end_global_idx = base_idx + si
+                found_end = True
                 break
             cum += dur
 
@@ -2029,7 +2034,7 @@ def generate_live_playlist(now=None, debug_t=None):
         "#EXTM3U",
         "#EXT-X-VERSION:4",
         "#EXT-X-TARGETDURATION:5",
-        f"#EXT-X-MEDIA-SEQUENCE:{start_seg_pos}",
+        f"#EXT-X-MEDIA-SEQUENCE:{all_seg[lookback_idx][0]}",
         '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Now Playing",LANGUAGE="eng",AUTOSELECT=YES,DEFAULT=YES,URI="http://129.203.7.49:8080/nowplaying.vtt"',
     ]
     prev_chunk = -1
@@ -2039,11 +2044,7 @@ def generate_live_playlist(now=None, debug_t=None):
             if prev_chunk != -1:
                 lines.append("#EXT-X-DISCONTINUITY")
             prev_chunk = ci
-        if gi == start_seg_pos and within_seg > 0:
-            adj_dur = max(0.1, dur - within_seg)
-            lines.append(f"#EXTINF:{adj_dur},")
-        else:
-            lines.append(f"#EXTINF:{dur},")
+        lines.append(f"#EXTINF:{dur},")
         lines.append(abs_url)
 
     return "\n".join(lines) + "\n", "application/vnd.apple.mpegurl"
