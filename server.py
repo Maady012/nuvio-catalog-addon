@@ -1591,6 +1591,16 @@ _LIVE_CACHE = {}
 _LIVE_LOCK = threading.Lock()
 _LIVE_BUILD_LOCK = threading.Lock()
 
+# Lightweight per-block movie+year cache (for EPG/VTT, no HLS/chunk resolution)
+_BLOCK_MOVIES = {}            # block -> movie (for no-repeat guarantee across blocks)
+_BLOCK_MOVIE_CACHE = {}       # block -> (movie, year, timestamp)
+_BLOCK_MOVIE_TTL = 3600       # 1 hour
+_TMDB_YEAR_CACHE = {}         # movie title -> year (avoid redundant TMDB calls)
+
+# EPG rendered cache (full XML string with TTL)
+_EPG_CACHE = None             # (timestamp, xml_string)
+_EPG_TTL = 600                # 10 minutes
+
 
 def http_get_text(url, timeout=50, extra_headers=None):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -1838,18 +1848,66 @@ def get_live_block_info(block, force_refresh=False):
         return info
 
 
+def get_movie_year(movie):
+    """Lightweight: get release year from TMDB for a movie title (no HLS resolution)."""
+    if not TMDB_API_KEY:
+        return None
+    with _LIVE_LOCK:
+        hit = _TMDB_YEAR_CACHE.get(movie)
+    if hit is not None:
+        return hit
+    try:
+        res = tmdb_get("/search/movie", {"query": movie, "include_adult": "false"})
+        results = res.get("results", [])
+        year = None
+        if results:
+            rd = results[0].get("release_date", "")
+            if rd and len(rd) >= 4:
+                year = int(rd[:4])
+        with _LIVE_LOCK:
+            _TMDB_YEAR_CACHE[movie] = year
+        return year
+    except Exception as e:
+        print(f"[!] tmdb year failed for {movie}: {e}")
+        return None
+
+
+def get_block_movie_year(block):
+    """Lightweight: get (movie, year) for a block without HLS/chunk resolution. Cached."""
+    with _LIVE_LOCK:
+        hit = _BLOCK_MOVIE_CACHE.get(block)
+    if hit and time.time() - hit[2] < _BLOCK_MOVIE_TTL:
+        return hit[0], hit[1]
+
+    movie = get_movie_for_block(block)
+    year = get_movie_year(movie)
+
+    with _LIVE_LOCK:
+        _BLOCK_MOVIE_CACHE[block] = (movie, year, time.time())
+
+    return movie, year
+
+
 def get_movie_for_block(block):
     """Deterministic movie choice per block, avoiding consecutive repeats."""
     rng = random.Random(block)
     with _LIVE_LOCK:
         prev_movie = None
-        if block - 1 in _LIVE_CACHE:
+        if block - 1 in _BLOCK_MOVIES:
+            prev_movie = _BLOCK_MOVIES[block - 1]
+        elif block - 1 in _LIVE_CACHE:
             prev_movie = _LIVE_CACHE[block - 1][1].get("movie")
 
     available = [m for m in TAMIL_MOVIE_POOL if m != prev_movie]
     if not available:
         available = list(TAMIL_MOVIE_POOL)
-    return rng.choice(available)
+
+    chosen = rng.choice(available)
+
+    with _LIVE_LOCK:
+        _BLOCK_MOVIES[block] = chosen
+
+    return chosen
 
 
 def format_vtt_time(seconds):
@@ -1989,12 +2047,12 @@ def generate_nowplaying_vtt(now=None):
         if block_end < t - 60:
             continue
 
-        info = get_live_block_info(b)
-        if not info:
+        movie, year = get_block_movie_year(b)
+        if not movie:
             continue
 
-        year_str = f" ({info['year']})" if info.get("year") else ""
-        title = "\\u25b6 Now Playing: " + info["movie"] + year_str
+        year_str = f" ({year})" if year else ""
+        title = "\\u25b6 Now Playing: " + movie + year_str
 
         vtt_start = format_vtt_time(max(0, block_start - t))
         vtt_end = format_vtt_time(max(0, block_end - t))
@@ -2014,10 +2072,23 @@ def format_xmltv_time(epoch):
 
 
 def generate_epg_xml(now=None):
-    """Generate XMLTV guide from the same block schedule as /live.m3u8."""
+    """Generate XMLTV guide from the same block schedule as /live.m3u8.
+
+    Uses cached movie+year (no HLS/chunk resolution) for speed. Rendered XML
+    is cached in _EPG_CACHE with _EPG_TTL to avoid recomputation.
+    """
+    global _EPG_CACHE
     t = now or time.time()
-    start_block = int(t // BLOCK_SECONDS) - 2
-    end_block = int(t // BLOCK_SECONDS) + 24
+    current_block = int(t // BLOCK_SECONDS)
+
+    # Check cache
+    with _LIVE_LOCK:
+        if _EPG_CACHE and time.time() - _EPG_CACHE[0] < _EPG_TTL:
+            return _EPG_CACHE[1]
+
+    # Horizon: past 2h (4 blocks) + next 48h (96 blocks) = ~100 blocks
+    start_block = current_block - 4
+    end_block = current_block + 95
 
     lines = ['<?xml version="1.0" encoding="UTF-8"?>']
     lines.append('<tv source-info-url="http://129.203.7.49:8080/" generator-info-name="Nuvio Einthusan TV">')
@@ -2026,12 +2097,12 @@ def generate_epg_xml(now=None):
         block_start = b * BLOCK_SECONDS
         block_end = block_start + BLOCK_SECONDS
 
-        info = get_live_block_info(b)
-        if not info:
+        movie, year = get_block_movie_year(b)
+        if not movie:
             continue
 
-        year_str = f" ({info['year']})" if info.get("year") else ""
-        title = "Einthusan TV \\u00b7 Live \\u2014 " + info["movie"] + year_str + " \\u2014 Random Scenes"
+        year_str = f" ({year})" if year else ""
+        title = "Einthusan TV \\u00b7 Live \\u2014 " + movie + year_str + " \\u2014 Random Scenes"
         desc = "Random scene · Einthusan TV"
 
         start_str = format_xmltv_time(block_start)
@@ -2045,7 +2116,12 @@ def generate_epg_xml(now=None):
         lines.append("</programme>")
 
     lines.append("</tv>")
-    return "\n".join(lines) + "\n"
+    xml = "\n".join(lines) + "\n"
+
+    with _LIVE_LOCK:
+        _EPG_CACHE = (time.time(), xml)
+
+    return xml
 
 
 POSTER_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"750\" viewBox=\"0 0 500 750\">\n  <rect width=\"500\" height=\"750\" fill=\"#1a1a2e\"/>\n  <circle cx=\"250\" cy=\"300\" r=\"100\" fill=\"#16213e\"/>\n  <text x=\"250\" y=\"460\" font-family=\"Arial, sans-serif\" font-size=\"32\" fill=\"#e94567\" text-anchor=\"middle\">EINTHUSAN</text>\n  <text x=\"250\" y=\"500\" font-family=\"Arial, sans-serif\" font-size=\"20\" fill=\"#0f3460\" text-anchor=\"middle\">TV \u00b7 LIVE</text>\n  <text x=\"250\" y=\"540\" font-family=\"Arial, sans-serif\" font-size=\"18\" fill=\"#e94567\" text-anchor=\"middle\">Tamil Movies</text>\n  <text x=\"250\" y=\"570\" font-family=\"Arial, sans-serif\" font-size=\"16\" fill=\"#0f3460\" text-anchor=\"middle\">24/7 Random</text>\n  <rect x=\"150\" y=\"620\" width=\"200\" height=\"40\" fill=\"#e94567\" rx=\"8\"/>\n  <text x=\"250\" y=\"648\" font-family=\"Arial, sans-serif\" font-size=\"18\" fill=\"#ffffff\" text-anchor=\"middle\">PLAY NOW</text>\n</svg>"
@@ -2065,11 +2141,11 @@ def get_live_meta():
             "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
             "releaseInfo": "",
         }}
-    year_str = f" ({info['year']})" if info.get("year") else ""
+    # Channel name stays clean (no year); year goes in releaseInfo only
     return {"meta": {
         "id": LIVE_ITEM_ID,
         "type": "movie",
-        "name": "Einthusan TV \u00b7 Live" + year_str,
+        "name": "Einthusan TV \u00b7 Live",
         "poster": "http://129.203.7.49:8080/poster.svg",
         "background": None,
         "description": "24/7 random Tamil movies from Einthusan. A new movie every 30 minutes.",
@@ -2131,6 +2207,47 @@ class CatalogHandler(BaseHTTPRequestHandler):
             if path == "/health":
                 size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
                 return self.send_json({"status": "ok", "db_exists": os.path.exists(DB_PATH), "db_size": size})
+            if path == "/healthz":
+                now = time.time()
+                block = int(now // BLOCK_SECONDS)
+                movie, year = get_block_movie_year(block)
+                return self.send_json({
+                    "status": "ok",
+                    "block": block,
+                    "block_start": block * BLOCK_SECONDS,
+                    "movie": movie,
+                    "year": year,
+                    "epg_cache": bool(_EPG_CACHE and time.time() - _EPG_CACHE[0] < _EPG_TTL),
+                    "live_cache_entries": len(_LIVE_CACHE),
+                })
+            if path == "/guide":
+                now = time.time()
+                block = int(now // BLOCK_SECONDS)
+                now_movie, now_year = get_block_movie_year(block)
+                next_movie, next_year = get_block_movie_year(block + 1)
+                now_str = f"{now_movie} ({now_year})" if now_year else now_movie
+                next_str = f"{next_movie} ({next_year})" if next_year else next_movie
+                html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Einthusan TV · Live Guide</title>
+<style>body{{font-family:sans-serif;background:#111;color:#fff;padding:20px;}}
+h1{{color:#e94567;}} .box{{background:#1a1a2e;border:1px solid #333;padding:15px;margin:10px 0;border-radius:8px;}}
+.now{{border-left:4px solid #58a6ff;}} .next{{border-left:4px solid #8b949e;}}
+a{{color:#58a6ff;text-decoration:none;}} a:hover{{text-decoration:underline;}}
+</style></head><body>
+<h1>Einthusan TV · Live</h1>
+<div class="box now"><h2>Now Playing</h2><p style="font-size:24px;font-weight:bold;">{now_str}</p></div>
+<div class="box next"><h2>Next (30 min)</h2><p style="font-size:20px;">{next_str}</p></div>
+<p><a href="/playlist.m3u">M3U Playlist</a> | <a href="/epg.xml">EPG (XMLTV)</a> | <a href="/live.m3u8">Live HLS</a> | <a href="/healthz">Health</a></p>
+</body></html>"""
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path == "/refresh-db":
                 ensure_db(force=True)
                 with _CACHE_LOCK:
@@ -2372,6 +2489,22 @@ if __name__ == "__main__":
         print("[*] OTT live refresher started")
         threading.Thread(target=_series_refresher, daemon=True).start()
         print("[*] Series refresher started")
+
+    # Pre-warm EPG movie+year cache in background (no HLS/chunk resolution, low bandwidth)
+    def _prewarm_epg_cache():
+        try:
+            cb = int(time.time() // BLOCK_SECONDS)
+            for b in range(cb - 4, cb + 96):
+                try:
+                    get_block_movie_year(b)
+                except Exception as e:
+                    print(f"[!] prewarm block {b}: {e}")
+            print(f"[*] EPG pre-warm complete (blocks {cb-4} to {cb+95})")
+        except Exception as e:
+            print(f"[!] EPG pre-warm failed: {e}")
+
+    threading.Thread(target=_prewarm_epg_cache, daemon=True).start()
+    print("[*] EPG pre-warmer started")
     if PORT != 8765:
         try:
             _extra = ThreadingHTTPServer(("0.0.0.0", 8765), CatalogHandler)
